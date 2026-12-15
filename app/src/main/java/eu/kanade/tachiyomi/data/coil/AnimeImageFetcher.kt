@@ -28,6 +28,7 @@ import okio.Source
 import okio.buffer
 import okio.sink
 import okio.source
+import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.entries.anime.model.Anime
 import tachiyomi.domain.entries.anime.model.AnimeCover
@@ -35,6 +36,8 @@ import tachiyomi.domain.source.anime.service.AnimeSourceManager
 import uy.kohesive.injekt.injectLazy
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * A [Fetcher] that fetches cover image for [Anime] object.
@@ -111,16 +114,22 @@ class AnimeImageFetcher(
             null
         }
         if (libraryCoverCacheFile?.exists() == true && options.diskCachePolicy.readEnabled) {
-            return fileLoader(libraryCoverCacheFile)
+            if (libraryCoverCacheFile.hasImageHeader()) return fileLoader(libraryCoverCacheFile)
         }
 
         var snapshot = readFromDiskCache()
         try {
+            if (snapshot != null && !snapshot.data.toFile().hasImageHeader()) {
+                snapshot.close()
+                snapshot = null
+                imageLoader.diskCache?.remove(diskCacheKey)
+            }
             // Fetch from disk cache
             if (snapshot != null) {
                 val snapshotCoverCache = moveSnapshotToCoverCache(snapshot, libraryCoverCacheFile)
                 if (snapshotCoverCache != null) {
                     // Read from cover cache after added to library
+                    snapshot.close()
                     return fileLoader(snapshotCoverCache)
                 }
 
@@ -136,7 +145,10 @@ class AnimeImageFetcher(
             val response = executeNetworkRequest()
             val responseBody = checkNotNull(response.body) { "Null response source" }
             try {
-                // Read from cover cache after library manga cover updated
+                if (ImageUtil.findImageType { responseBody.source().peek().inputStream() } == null) {
+                    throw IOException("Invalid anime image")
+                }
+                // Read from cover cache after library anime cover updated
                 val responseCoverCache = writeResponseToCoverCache(response, libraryCoverCacheFile)
                 if (responseCoverCache != null) {
                     return fileLoader(responseCoverCache)
@@ -231,16 +243,20 @@ class AnimeImageFetcher(
         }
     }
 
+    private fun File.hasImageHeader(): Boolean = try {
+        ImageUtil.findImageType { inputStream() } != null
+    } catch (_: IOException) {
+        false
+    }
+
     private fun writeSourceToCoverCache(input: Source, cacheFile: File) {
         cacheFile.parentFile?.mkdirs()
-        cacheFile.delete()
+        val temp = File.createTempFile("anime-cover-", ".tmp", cacheFile.parentFile)
         try {
-            cacheFile.sink().buffer().use { output ->
-                output.writeAll(input)
-            }
-        } catch (e: Exception) {
-            cacheFile.delete()
-            throw e
+            temp.sink().buffer().use { it.writeAll(input) }
+            Files.move(temp.toPath(), cacheFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temp.delete()
         }
     }
 

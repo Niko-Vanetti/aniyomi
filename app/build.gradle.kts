@@ -47,6 +47,7 @@ android {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-${getCommitCount()}"
             isPseudoLocalesEnabled = true
+            resValue("string", "app_name", "Aniyomi Verificado")
         }
         val release by getting {
             isMinifyEnabled = Config.enableCodeShrink

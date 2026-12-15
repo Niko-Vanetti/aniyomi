@@ -36,6 +36,10 @@
     <string name="also_set_chapter_settings_for_library">Also apply to all manga in my library</string>
     <string name="dialog_with_checkbox_reset">Reset all chapters for this manga</string>
     <string name="download_insufficient_space">Couldn\'t download due to low storage space</string>
+    <string name="anime_download_duration_unknown">The server did not report a verifiable video duration.</string>
+    <string name="anime_download_incomplete">The downloaded video is incomplete or could not be verified.</string>
+    <string name="anime_download_finalize_failed">Could not save the verified download.</string>
+    <string name="anime_download_stalled">The video server stopped sending data.</string>
     <string name="download_queue_size_warning">Warning: large bulk downloads may lead to sources becoming slower and/or blocking Aniyomi. Tap to learn more.</string>
     <string name="pref_invalidate_download_cache_summary">Force app to recheck downloaded chapters and episodes</string>
 
@@ -385,7 +389,7 @@
 
     <!-- Reader section -->
     <string name="pref_preserve_reading_position">Preserve reading position on read chapters</string>
-    <string name="pref_download_slots">Maximum downloads</string>
+    <string name="pref_download_slots">Simultaneous downloads</string>
     <string name="custom_button_settings">Custom buttons</string>
     <string name="local_source_badge">Local</string>
     <string name="type">Type</string>
@@ -476,6 +480,7 @@
     <string name="unofficial_extension_message_aniyomi">This extension is not from the official list.</string>
     <string name="unofficial_anime_extension_message">This extension is not from the official list.</string>
     <string name="episode_download_progress">%1$d%%</string>
+    <string name="anime_download_progress_with_size">%1$s &#183; %2$s</string>
     <string name="pref_remove_exclude_categories_manga">Excluded manga categories</string>
     <string name="pref_remove_exclude_categories_anime">Excluded anime categories</string>
     <string name="pref_category_external_downloader">External downloader</string>
@@ -593,7 +598,7 @@
     <string name="resmush">resmush.it</string>
     <string name="bandwidth_data_saver_server">Bandwidth Hero Proxy Server</string>
     <string name="data_saver_server_summary">Put Bandwidth Hero Proxy server url here</string>
-    <string name="download_slots_info">Will only download concurrently from self-hosted or unmetered sources</string>
+    <string name="download_slots_info">Choose how many episodes or chapters to download at once, even from the same source. The limit applies separately to anime and manga.</string>
     <string name="unseen">Unseen</string>
     <string name="label_manga_extension_repos">Manga extension repos</string>
     <string name="label_anime_extension_repos">Anime extension repos</string>
@@ -617,4 +622,5 @@
     <string name="pref_download_fillermarked_items">Allow downloading of fillermarked episodes</string>
     <string name="show_episode_previews">Episode thumbnails</string>
     <string name="show_episode_summaries">Episode summaries</string>
+    <string name="entry_request_timeout">The source took too long to respond. Pull down to refresh again.</string>
 </resources>

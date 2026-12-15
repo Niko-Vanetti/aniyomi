@@ -10,6 +10,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -26,6 +27,7 @@ fun PullRefresh(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     indicatorPadding: PaddingValues = PaddingValues(0.dp),
+    threshold: Dp = PullToRefreshDefaults.PositionalThreshold,
     content: @Composable () -> Unit,
 ) {
     val state = rememberPullToRefreshState()
@@ -33,6 +35,7 @@ fun PullRefresh(
         modifier = modifier
             .pullToRefresh(
                 isRefreshing = refreshing,
+                threshold = threshold,
                 state = state,
                 enabled = enabled,
                 onRefresh = onRefresh,

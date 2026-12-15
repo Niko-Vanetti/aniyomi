@@ -5,6 +5,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -40,10 +43,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -86,7 +92,9 @@ import eu.kanade.tachiyomi.ui.entries.anime.AnimeScreenModel
 import eu.kanade.tachiyomi.ui.entries.anime.AnimeSeasonItem
 import eu.kanade.tachiyomi.ui.entries.anime.EpisodeList
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import tachiyomi.domain.entries.anime.model.Anime
 import tachiyomi.domain.items.episode.model.Episode
 import tachiyomi.domain.items.episode.service.missingEntriesCount
@@ -336,11 +344,7 @@ private fun AnimeScreenSmallImpl(
 
     var toolbarHeight by remember { mutableIntStateOf(0) }
 
-    val isAnySelected by remember {
-        derivedStateOf {
-            episodes.fastAny { it.selected }
-        }
-    }
+    val isAnySelected = episodes.fastAny { it.selected }
 
     BackHandler(onBack = {
         if (isAnySelected) {
@@ -448,13 +452,18 @@ private fun AnimeScreenSmallImpl(
 
             PullRefresh(
                 refreshing = state.isRefreshingData,
+                threshold = 48.dp,
                 onRefresh = onRefresh,
                 enabled = !isAnySelected,
                 indicatorPadding = PaddingValues(top = topPadding),
             ) {
                 val layoutDirection = LocalLayoutDirection.current
                 FastScrollLazyVerticalGrid(
-                    modifier = Modifier.fillMaxHeight(),
+                    modifier = Modifier.fillMaxHeight().animePullFallback(
+                        itemListState,
+                        !isAnySelected && !state.isRefreshingData,
+                        onRefresh,
+                    ),
                     state = itemListState,
                     columns = if (gridSize == 0) GridCells.Adaptive(128.dp) else GridCells.Fixed(gridSize),
                     contentPadding = PaddingValues(
@@ -670,11 +679,7 @@ fun AnimeScreenLargeImpl(
     val episodes = remember(state) { state.processedEpisodes }
     val listItem = remember(state) { state.episodeListItems }
 
-    val isAnySelected by remember {
-        derivedStateOf {
-            episodes.fastAny { it.selected }
-        }
-    }
+    val isAnySelected = episodes.fastAny { it.selected }
 
     val insetPadding = WindowInsets.systemBars.only(WindowInsetsSides.Horizontal).asPaddingValues()
     var topBarHeight by remember { mutableIntStateOf(0) }
@@ -779,6 +784,7 @@ fun AnimeScreenLargeImpl(
         ) { contentPadding ->
             PullRefresh(
                 refreshing = state.isRefreshingData,
+                threshold = 48.dp,
                 onRefresh = onRefresh,
                 enabled = !isAnySelected,
                 indicatorPadding = PaddingValues(
@@ -1158,5 +1164,42 @@ private fun Modifier.ignorePadding(gridPadding: Int) = layout { measurable, cons
 
     layout(placeable.width, placeable.height) {
         placeable.placeRelative(0, 0)
+    }
+}
+
+// Some Android overscroll effects consume the drag before Material receives nested scroll.
+// Observe without consuming events. Starting a native refresh removes this modifier and
+// cancels the pending fallback, so a single gesture never needs a second request.
+@Composable
+private fun Modifier.animePullFallback(
+    grid: LazyGridState,
+    enabled: Boolean,
+    onRefresh: () -> Unit,
+): Modifier {
+    val refresh by rememberUpdatedState(onRefresh)
+    if (!enabled) return this
+    return pointerInput(grid) {
+        val threshold = 96.dp.toPx()
+        coroutineScope {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (grid.canScrollBackward) return@awaitEachGesture
+                while (true) {
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                    if (change.id != down.id || grid.canScrollBackward) break
+                    val delta = change.position - down.position
+                    if (kotlin.math.abs(delta.x) > threshold / 2 || delta.y < -viewConfiguration.touchSlop) break
+                    if (!change.pressed) {
+                        if (delta.y >= threshold) {
+                            launch {
+                                delay(250)
+                                if (!grid.canScrollBackward) refresh()
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+        }
     }
 }

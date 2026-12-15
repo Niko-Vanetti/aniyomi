@@ -49,10 +49,13 @@ import eu.kanade.tachiyomi.util.removeCovers
 import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import eu.kanade.tachiyomi.ui.player.loader.downloadHostRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
@@ -234,7 +237,7 @@ class AnimeScreenModel(
                 setAnimeDefaultSeasonFlags.await(anime)
             }
 
-            val needRefreshInfo = !anime.initialized
+            val needRefreshInfo = !anime.initialized || (anime.thumbnailUrl.isNullOrBlank() && !anime.isLocal())
             val needRefreshEpisode = episodes.isEmpty() && anime.fetchType == FetchType.Episodes
             val needRefreshSeason = seasons.isEmpty() && anime.fetchType == FetchType.Seasons
 
@@ -267,15 +270,34 @@ class AnimeScreenModel(
         }
     }
 
+    // Bound only extension I/O. Never interrupt database synchronization midway.
+    private suspend fun <T : Any> requestEntryData(part: String, block: suspend () -> T): T {
+        val start = android.os.SystemClock.elapsedRealtime()
+        try {
+            val result = downloadHostRequest(20_000, block) ?: throw java.net.SocketTimeoutException(context.stringResource(AYMR.strings.entry_request_timeout))
+            val elapsed = android.os.SystemClock.elapsedRealtime() - start
+            android.util.Log.d("EntryRefresh", "$part received in ${elapsed}ms")
+            return result
+        } catch (error: Exception) {
+            android.util.Log.d("EntryRefresh", "$part failed: ${error.javaClass.simpleName}")
+            throw error
+        }
+    }
+
     fun fetchAllFromSource(manualFetch: Boolean = true) {
         screenModelScope.launch {
+            if (successState?.isRefreshingData != false) return@launch
             updateSuccessState { it.copy(isRefreshingData = true) }
-            val fetchFromSourceTasks = listOf(
-                async { fetchAnimeFromSource(manualFetch) },
-                async { fetchEpisodesAndSeasonsFromSource(manualFetch) },
-            )
-            fetchFromSourceTasks.awaitAll()
-            updateSuccessState { it.copy(isRefreshingData = false) }
+            try {
+                coroutineScope {
+                    // Keep fast responses visible without delaying either network request.
+                    if (manualFetch) launch { delay(450) }
+                    launch { fetchAnimeFromSource(manualFetch) }
+                    launch { fetchEpisodesAndSeasonsFromSource(manualFetch) }
+                }
+            } finally {
+                updateSuccessState { it.copy(isRefreshingData = false) }
+            }
             successState?.let { updateAiringTime(it.anime, it.trackItems, manualFetch) }
         }
     }
@@ -289,10 +311,13 @@ class AnimeScreenModel(
         val state = successState ?: return
         try {
             withIOContext {
-                val networkAnime = state.source.getAnimeDetails(state.anime.toSAnime())
+                val networkAnime = requestEntryData("details") {
+                    state.source.getAnimeDetails(state.anime.toSAnime())
+                }
                 updateAnime.awaitUpdateFromSource(state.anime, networkAnime, manualFetch)
             }
         } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             // Ignore early hints "errors" that aren't handled by OkHttp
             if (e is HttpException && e.code == 103) return
 
@@ -595,6 +620,7 @@ class AnimeScreenModel(
                 updateEpisodesFromSource(state.anime, state.source, manualFetch)
             }
         } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             val message = if (e is NoEpisodesException) {
                 context.stringResource(AYMR.strings.no_episodes_error)
             } else {
@@ -606,7 +632,7 @@ class AnimeScreenModel(
                 snackbarHostState.showSnackbar(message = message)
             }
             val newAnime = animeRepository.getAnimeById(animeId)
-            updateSuccessState { it.copy(anime = newAnime, isRefreshingData = false) }
+            updateSuccessState { it.copy(anime = newAnime) }
         }
     }
 
@@ -615,7 +641,7 @@ class AnimeScreenModel(
         source: AnimeSource,
         manualFetch: Boolean = false,
     ) {
-        val episodes = source.getEpisodeList(anime.toSAnime())
+        val episodes = requestEntryData("episodes") { source.getEpisodeList(anime.toSAnime()) }
 
         val newEpisodes = syncEpisodesWithSource.await(
             episodes,
@@ -633,7 +659,9 @@ class AnimeScreenModel(
         val state = successState ?: return
         try {
             withIOContext {
-                val seasons = state.source.getSeasonList(state.anime.toSAnime())
+                val seasons = requestEntryData("seasons") {
+                    state.source.getSeasonList(state.anime.toSAnime())
+                }
 
                 val newSeasons = syncSeasonsWithSource.await(
                     seasons,
@@ -646,6 +674,7 @@ class AnimeScreenModel(
                 }
             }
         } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
             val message = if (e is NoSeasonsException) {
                 context.stringResource(AYMR.strings.no_seasons_error)
             } else {
@@ -657,7 +686,7 @@ class AnimeScreenModel(
                 snackbarHostState.showSnackbar(message = message)
             }
             val newAnime = animeRepository.getAnimeById(animeId)
-            updateSuccessState { it.copy(anime = newAnime, isRefreshingData = false) }
+            updateSuccessState { it.copy(anime = newAnime) }
         }
     }
 

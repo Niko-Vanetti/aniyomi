@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.download.anime
 
+import eu.kanade.tachiyomi.data.download.selectDownloads
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -22,6 +23,7 @@ import eu.kanade.tachiyomi.data.library.anime.AnimeLibraryUpdateNotifier
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.ui.player.loader.EpisodeLoader
 import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
+import eu.kanade.tachiyomi.ui.player.loader.downloadHostRequest
 import eu.kanade.tachiyomi.util.storage.DiskUtil
 import eu.kanade.tachiyomi.util.storage.toFFmpegString
 import eu.kanade.tachiyomi.util.system.copyToClipboard
@@ -31,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +50,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.storage.extension
@@ -62,6 +66,8 @@ import tachiyomi.i18n.aniyomi.AYMR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -117,12 +123,18 @@ class AnimeDownloader(
     val isRunning: Boolean
         get() = downloaderJob?.isActive ?: false
 
-    init {
-        scope.launch {
-            val episodes = async { store.restore() }
-            addAllToQueue(episodes.await())
+    private val restoration = scope.async {
+        sourceManager.isInitialized.first { it }
+        val restored = store.restore()
+        restored.forEach {
+            it.transfer.attach(context.noBackupFilesDir, it.episode.id)
+            it.bytesWritten = it.transfer.savedBytes()
+            it.status = AnimeDownload.State.QUEUE
         }
+        _queueState.update { current -> (current + restored).distinctBy { it.episode.id } }
     }
+
+    suspend fun awaitRestoration() = restoration.await()
 
     /**
      * Starts the downloader. It doesn't do anything if it's already running or there isn't anything
@@ -130,12 +142,15 @@ class AnimeDownloader(
      *
      * @return true if the downloader is started, false otherwise.
      */
-    fun start(): Boolean {
+    fun start(resume: Boolean = false): Boolean {
         if (isRunning || queueState.value.isEmpty()) {
             return false
         }
 
-        val pending = queueState.value.filter { it.status != AnimeDownload.State.DOWNLOADED }
+        val pending = queueState.value.filter {
+            it.status != AnimeDownload.State.DOWNLOADED && (!resume || it.status != AnimeDownload.State.ERROR)
+        }
+        if (pending.isEmpty()) return false
         pending.forEach { if (it.status != AnimeDownload.State.QUEUE) it.status = AnimeDownload.State.QUEUE }
 
         launchDownloaderJob()
@@ -166,6 +181,11 @@ class AnimeDownloader(
         AnimeDownloadJob.stop(context)
     }
 
+    fun waitForNetwork(reason: String) {
+        pause()
+        notifier.onWaitingForNetwork(reason)
+    }
+
     /**
      * Pauses the downloader
      */
@@ -193,44 +213,46 @@ class AnimeDownloader(
         if (isRunning) return
 
         downloaderJob = scope.launch {
-            val activeDownloadsFlow = queueState.transformLatest { queue ->
-                while (true) {
-                    val activeDownloads = queue.asSequence()
-                        .filter {
-                            it.status.value <= AnimeDownload.State.DOWNLOADING.value
-                        } // Ignore completed downloads, leave them in the queue
-                        .groupBy { it.source }
-                        .toList().take(3) // Concurrently download from 5 different sources
-                        .map { (_, downloads) -> downloads.first() }
-                    emit(activeDownloads)
+            val slots = preferences.numberOfDownloads().changes()
+            val activeDownloadsFlow = combine(queueState, slots) { queue, limit -> queue to limit }
+                .transformLatest { (queue, limit) ->
+                    while (true) {
+                        val activeDownloads = queue.asSequence()
+                            .filter {
+                                it.status.value <= AnimeDownload.State.DOWNLOADING.value
+                            } // Ignore completed downloads, leave them in the queue
+                            .selectDownloads(limit) { it.status == AnimeDownload.State.DOWNLOADING }
+                        emit(activeDownloads)
 
-                    if (activeDownloads.isEmpty()) break
+                        if (activeDownloads.isEmpty()) break
 
-                    // Suspend until a download enters the ERROR state
-                    val activeDownloadsErroredFlow =
-                        combine(activeDownloads.map(AnimeDownload::statusFlow)) { states ->
-                            states.contains(AnimeDownload.State.ERROR)
-                        }.filter { it }
-                    activeDownloadsErroredFlow.first()
-                }
+                        // Suspend until a download enters the ERROR state
+                        val activeDownloadsErroredFlow =
+                            combine(activeDownloads.map(AnimeDownload::statusFlow)) { states ->
+                                states.contains(AnimeDownload.State.ERROR)
+                            }.filter { it }
+                        activeDownloadsErroredFlow.first()
+                    }
 
-                if (areAllAnimeDownloadsFinished()) stop()
-            }.distinctUntilChanged()
+                    if (areAllAnimeDownloadsFinished()) stop()
+                }.distinctUntilChanged()
 
             // Use supervisorScope to cancel child jobs when the downloader job is cancelled
             supervisorScope {
-                val downloadJobs = mutableMapOf<AnimeDownload, Job>()
+                // Resolving a server changes AnimeDownload.video and therefore its hash code.
+                val downloadJobs = mutableMapOf<Long, Job>()
 
                 activeDownloadsFlow.collectLatest { activeDownloads ->
-                    val downloadJobsToStop = downloadJobs.filter { it.key !in activeDownloads }
-                    downloadJobsToStop.forEach { (download, job) ->
+                    val activeById = activeDownloads.associateBy { it.episode.id }
+                    val downloadJobsToStop = downloadJobs.filterKeys { it !in activeById }
+                    downloadJobsToStop.forEach { (id, job) ->
                         job.cancel()
-                        downloadJobs.remove(download)
+                        downloadJobs.remove(id)
                     }
 
-                    val downloadsToStart = activeDownloads.filter { it !in downloadJobs }
-                    downloadsToStart.forEach { download ->
-                        downloadJobs[download] = launchDownloadJob(download)
+                    val downloadsToStart = activeById.filterKeys { it !in downloadJobs }
+                    downloadsToStart.forEach { (id, download) ->
+                        downloadJobs[id] = launchDownloadJob(download)
                     }
                 }
             }
@@ -332,37 +354,28 @@ class AnimeDownloader(
      * @param download the episode to be downloaded.
      */
     private suspend fun downloadEpisode(download: AnimeDownload) {
-        val animeDir = provider.getAnimeDir(download.anime.title, download.source)
-
-        val availSpace = DiskUtil.getAvailableStorageSpace(animeDir)
-        if (availSpace != -1L && availSpace < MIN_DISK_SPACE) {
-            download.status = AnimeDownload.State.ERROR
-            notifier.onError(
-                context.stringResource(AYMR.strings.download_insufficient_space),
-                download.episode.name,
-                download.anime.title,
-                download.anime.id,
-            )
-            return
-        }
-
-        val episodeDirname = provider.getEpisodeDirName(download.episode.name, download.episode.scanlator)
-        val tmpDir = animeDir.createDirectory(episodeDirname + TMP_DIR_SUFFIX)!!
-
         try {
-            if (download.video == null) {
-                // Pull video from network and add them to download object
-                val hosters = EpisodeLoader.getHosters(download.episode, download.anime, download.source)
-                if (hosters.isEmpty()) {
-                    throw Exception(context.stringResource(AYMR.strings.video_list_empty_error))
-                }
-                val bestVideo = HosterLoader.getBestVideo(download.source, hosters)
-                    ?: throw Exception(context.stringResource(AYMR.strings.video_list_empty_error))
-                download.video = bestVideo
+            val animeDir = provider.getAnimeDir(download.anime.title, download.source)
+            val availSpace = DiskUtil.getAvailableStorageSpace(animeDir)
+            check(availSpace == -1L || availSpace >= MIN_DISK_SPACE) {
+                context.stringResource(AYMR.strings.download_insufficient_space)
+            }
+
+            val episodeDirname = provider.getEpisodeDirName(download.episode.name, download.episode.scanlator)
+            val tmpDirName = episodeDirname + TMP_DIR_SUFFIX
+            val tmpDir = animeDir.findFile(tmpDirName)
+                ?.takeIf { it.isDirectory }
+                ?: animeDir.createDirectory(tmpDirName)
+            checkNotNull(tmpDir) {
+                context.stringResource(AYMR.strings.anime_download_finalize_failed)
             }
 
             withIOContext {
-                getOrDownloadVideoFile(download, tmpDir)
+                if (download.video == null) {
+                    downloadFromAvailableServers(download, tmpDir)
+                } else {
+                    getOrDownloadVideoFile(download, tmpDir)
+                }
             }
 
             if (!isDownloadSuccessful(download, tmpDir)) {
@@ -372,12 +385,15 @@ class AnimeDownloader(
 
             val filename = DiskUtil.buildValidFilename("${download.anime.title} - ${download.episode.name}")
             tmpDir.findFile("${filename}_tmp.mkv")?.delete()
-            tmpDir.renameTo(episodeDirname)
+            check(tmpDir.renameTo(episodeDirname)) {
+                context.stringResource(AYMR.strings.anime_download_finalize_failed)
+            }
 
             cache.addEpisode(episodeDirname, animeDir, download.anime)
 
             DiskUtil.createNoMediaFile(tmpDir, context)
 
+            download.progress = 100
             download.status = AnimeDownload.State.DOWNLOADED
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
@@ -393,6 +409,40 @@ class AnimeDownloader(
         }
     }
 
+    private fun usesInternalDownloader(download: AnimeDownload): Boolean =
+        preferences.useExternalDownloader().get() == download.changeDownloader
+
+    private suspend fun getHostersWithTimeout(download: AnimeDownload) =
+        downloadHostRequest(HOSTER_LIST_TIMEOUT_MS) {
+            EpisodeLoader.getHosters(download.episode, download.anime, download.source)
+        } ?: throw IOException("Timed out while loading video hosts")
+
+    private suspend fun downloadFromAvailableServers(download: AnimeDownload, tmpDir: UniFile) {
+        val hosters = getHostersWithTimeout(download)
+        val candidates = HosterLoader.getDownloadCandidates(download.source, hosters)
+        val tried = mutableSetOf<Video>()
+        var lastFailure: Exception? = null
+        for (candidate in candidates) {
+            try {
+                val video = downloadHostRequest { HosterLoader.getResolvedVideo(download.source, candidate) }
+                    ?: continue
+                if (video.videoUrl.isBlank() || video.videoUrl == "null" || !tried.add(video)) continue
+                download.video = video
+                // Launching an external downloader can have side effects. Never launch it twice.
+                if (!usesInternalDownloader(download)) break
+                getOrDownloadVideoFile(download, tmpDir, retrySameServer = false)
+                return
+            } catch (e: Exception) {
+                // Keep the resolved URL when a network pause cancels this coroutine.
+                if (e is CancellationException) throw e
+                download.video = null
+                lastFailure = e
+            }
+        }
+        if (download.video != null) return getOrDownloadVideoFile(download, tmpDir)
+        throw lastFailure ?: IllegalStateException(context.stringResource(AYMR.strings.video_list_empty_error))
+    }
+
     /**
      * Gets the video file if already downloaded, otherwise downloads it
      *
@@ -402,6 +452,7 @@ class AnimeDownloader(
     private suspend fun getOrDownloadVideoFile(
         download: AnimeDownload,
         tmpDir: UniFile,
+        retrySameServer: Boolean = true,
     ) {
         val video = download.video!!
 
@@ -415,29 +466,31 @@ class AnimeDownloader(
         // Delete temp file if it exists
         tmpDir.findFile("$filename.tmp")?.delete()
 
-        // Try to find the video file
-        val videoFile = tmpDir.listFiles()?.firstOrNull { it.name!!.startsWith("$filename.mkv") }
+        val useInternalDownloader = usesInternalDownloader(download)
+        val cachedFile = tmpDir.findFile("$filename.mkv")
 
         try {
-            // If the video is already downloaded, do nothing. Otherwise download from network
             val file = when {
-                videoFile != null -> videoFile
+                cachedFile != null && !useInternalDownloader -> cachedFile
                 else -> {
                     notifier.onProgressChange(download)
 
+                    if (download.transfer.savedBytes() == 0L) {
+                        download.progress = 0
+                        download.bytesWritten = 0
+                    }
                     download.status = AnimeDownload.State.DOWNLOADING
-                    download.progress = 0
 
                     // If videoFile is not existing then download it
-                    if (preferences.useExternalDownloader().get() == download.changeDownloader) {
+                    if (useInternalDownloader) {
                         progressJob = scope.launch {
                             while (download.status == AnimeDownload.State.DOWNLOADING) {
-                                delay(50)
-                                notifier.onProgressChange(download)
+                                delay(500)
+                                if (download.status == AnimeDownload.State.DOWNLOADING) notifier.onProgressChange(download)
                             }
                         }
 
-                        downloadVideo(download, tmpDir, filename)
+                        downloadVideo(download, tmpDir, filename, retrySameServer)
                     } else {
                         val betterFileName = DiskUtil.buildValidFilename(
                             "${download.anime.title} - ${download.episode.name}",
@@ -448,13 +501,12 @@ class AnimeDownloader(
             }
 
             video.videoUrl = file.uri.path ?: ""
-            download.progress = 100
             video.status = Video.State.READY
-            progressJob?.cancel()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             video.status = Video.State.ERROR
-            notifier.onError(e.message, download.episode.name, download.anime.title, download.anime.id)
+            throw e
+        } finally {
             progressJob?.cancel()
         }
     }
@@ -470,12 +522,70 @@ class AnimeDownloader(
         download: AnimeDownload,
         tmpDir: UniFile,
         filename: String,
+        retrySameServer: Boolean,
     ): UniFile {
         return flow {
+            val video = download.video!!
+            val headers = video.headers ?: download.source.headers
+            val headerOptions = headers.joinToString("", "-headers '", "'") {
+                "${it.first}: ${it.second}\r\n"
+            }
+            val expectedDuration = probeDownloadDuration(video.videoUrl, headerOptions)
+            check(expectedDuration != null && expectedDuration.isFinite() && expectedDuration > 0f) {
+                context.stringResource(AYMR.strings.anime_download_duration_unknown)
+            }
+
+            val finalName = "$filename.mkv"
+            val cached = tmpDir.findFile(finalName)
+            if (cached != null) {
+                val cachedDuration = probeDownloadDuration(cached.uri.toFFmpegString(context))
+                if (hasCompleteAnimeDuration(expectedDuration, cachedDuration)) {
+                    emit(cached)
+                    return@flow
+                }
+            }
+
             tmpDir.findFile("$filename.tmp")?.delete()
             val videoFile = tmpDir.createFile("$filename.tmp")!!
             try {
-                ffmpegDownload(download, tmpDir, videoFile, filename)
+                // Many direct MP4 downloads use opaque paths. Verify the response bytes instead.
+                val path = video.videoUrl.substringBefore('?')
+                val canStage = !path.endsWith(".m3u8", true) && !path.endsWith(".mpd", true) &&
+                    video.videoUrl.startsWith("http") && video.subtitleTracks.isEmpty() &&
+                    video.audioTracks.isEmpty() && video.ffmpegStreamArgs.all {
+                        it.first == "rw_timeout" || it.first.startsWith("reconnect")
+                    }
+                val local = if (canStage) {
+                    download.transfer.attach(context.noBackupFilesDir, download.episode.id)
+                    download.transfer.fetch(context.noBackupFilesDir, download.source.client, video.videoUrl, headers) { n, total ->
+                        download.bytesWritten = n
+                        download.progress = (n * 98 / total).toInt()
+                    }
+                } else {
+                    null
+                }
+                val input = local?.let { video.copy(videoUrl = it.absolutePath, ffmpegStreamArgs = emptyList()) }
+                android.util.Log.d("TransferCheck", "episode=${download.episode.id} ranged=${input != null} eligible=$canStage")
+                if (input == null) {
+                    if (download.transfer.savedBytes() > 0L) {
+                        throw IOException("Cannot append a stream to a partial MP4")
+                    }
+                    download.progress = 0
+                    download.bytesWritten = 0
+                }
+                ffmpegDownload(download, videoFile, headerOptions, expectedDuration, input)
+                // Keep the input until the verified episode is removed from the queue.
+                val actualDuration = probeDownloadDuration(videoFile.uri.toFFmpegString(context))
+                check(hasCompleteAnimeDuration(expectedDuration, actualDuration)) {
+                    context.stringResource(AYMR.strings.anime_download_incomplete)
+                }
+                // An unreadable cache entry must not block retries. Keep it until the replacement is verified.
+                check(cached == null || cached.delete()) {
+                    context.stringResource(AYMR.strings.anime_download_finalize_failed)
+                }
+                check(videoFile.renameTo(finalName)) {
+                    context.stringResource(AYMR.strings.anime_download_finalize_failed)
+                }
             } catch (e: Exception) {
                 videoFile.delete()
                 throw e
@@ -483,10 +593,9 @@ class AnimeDownloader(
 
             emit(videoFile)
         }
-            // Retry 3 times, waiting 2, 4 and 8 seconds between attempts.
-            .retryWhen { _, attempt ->
-                if (attempt < 3) {
-                    delay((2L shl attempt.toInt()) * 1000)
+            .retryWhen { error, attempt ->
+                if (retrySameServer && error !is CancellationException && attempt == 0L) {
+                    delay(2000)
                     true
                 } else {
                     false
@@ -499,29 +608,17 @@ class AnimeDownloader(
     // ffmpeg is always on safe mode
     private suspend fun ffmpegDownload(
         download: AnimeDownload,
-        tmpDir: UniFile,
         videoFile: UniFile,
-        filename: String,
-    ) {
-        val video = download.video!!
+        headerOptions: String,
+        expectedDuration: Float,
+        localInput: Video?,
+    ) = coroutineScope {
+        val video = localInput ?: download.video!!
 
         val ffmpegFilename = { videoFile.uri.toFFmpegString(context) }
 
-        val headers = video.headers ?: download.source.headers
-        val headerOptions = headers.joinToString("", "-headers '", "'") {
-            "${it.first}: ${it.second}\r\n"
-        }
-
         FFmpegKitConfig.setLogRedirectionStrategy(LogRedirectionStrategy.ALWAYS_PRINT_LOGS)
         val ffmpegOptions = getFFmpegOptions(video, headerOptions, ffmpegFilename())
-        val ffprobeCommand = { file: String, ffprobeHeaders: String? ->
-            FFmpegKitConfig.parseArguments(
-                "${ffprobeHeaders?.plus(" ") ?: ""}-v quiet -show_entries " +
-                    "format=duration -of default=noprint_wrappers=1:nokey=1 \"$file\"",
-            )
-        }
-
-        var duration = 0L
 
         val logCallback = LogCallback { log ->
             if (log.level <= Level.AV_LOG_WARNING) {
@@ -531,35 +628,48 @@ class AnimeDownloader(
             }
         }
 
+        val lastAdvanceNanos = AtomicLong(System.nanoTime())
+        val lastTime = AtomicLong()
+        val lastSize = AtomicLong()
         val statCallback = StatisticsCallback { s ->
-            val outTime = (s.time / 1000.0).toLong()
-
-            if (duration != 0L && outTime > 0) {
-                download.progress = (100 * outTime / duration).toInt()
+            val time = s.time.toLong()
+            val size = s.size
+            val previousTime = lastTime.getAndAccumulate(time, ::maxOf)
+            val previousSize = lastSize.getAndAccumulate(size, ::maxOf)
+            if (time > previousTime || size > previousSize) {
+                lastAdvanceNanos.set(System.nanoTime())
             }
+            if (localInput != null) return@StatisticsCallback
+            if (size > previousSize) download.bytesWritten = size
+            download.progress = (s.time / 10.0 / expectedDuration).toInt().coerceIn(0, 99)
         }
 
-        duration = getDuration(ffprobeCommand(video.videoUrl, headerOptions))?.toLong() ?: 0L
-
-        suspendCancellableCoroutine { continuation ->
-            val session = FFmpegKit.executeWithArgumentsAsync(
-                ffmpegOptions,
-                {
-                    if (it.returnCode.isValueSuccess) {
-                        tmpDir.findFile("$filename.tmp")?.apply {
-                            renameTo("$filename.mkv")
-                        }
-                        continuation.resume(it)
-                    } else {
-                        continuation.resumeWithException(Exception("Error in ffmpeg!"))
-                    }
-                },
-                logCallback,
-                statCallback,
-            )
-            continuation.invokeOnCancellation {
-                session.cancel()
+        val watchdog = launch {
+            while (true) {
+                delay(5_000)
+                if (System.nanoTime() - lastAdvanceNanos.get() >= 90_000_000_000L) {
+                    throw IOException(context.stringResource(AYMR.strings.anime_download_stalled))
+                }
             }
+        }
+        try {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                val session = FFmpegKit.executeWithArgumentsAsync(
+                    ffmpegOptions,
+                    {
+                        if (it.returnCode.isValueSuccess) {
+                            continuation.resume(Unit)
+                        } else {
+                            continuation.resumeWithException(Exception("Error in ffmpeg!"))
+                        }
+                    },
+                    logCallback,
+                    statCallback,
+                )
+                continuation.invokeOnCancellation { session.cancel() }
+            }
+        } finally {
+            watchdog.cancel()
         }
     }
 
@@ -590,7 +700,18 @@ class AnimeDownloader(
         val audioMaps = formatMaps(video.audioTracks, "a", video.subtitleTracks.size)
         val audioMetadata = formatMetadata(video.audioTracks, "a")
 
-        val sourceStreamOptions = video.ffmpegStreamArgs.joinToString(" ") { (key, value) ->
+        val httpDefaults = if (video.videoUrl.startsWith("http")) {
+            listOf(
+                "rw_timeout" to "15000000",
+                "reconnect" to "1",
+                "reconnect_on_network_error" to "1",
+                "reconnect_on_http_error" to "500,502,503,504",
+                "reconnect_delay_max" to "8",
+            ).filterNot { (key, _) -> video.ffmpegStreamArgs.any { it.first == key } }
+        } else {
+            emptyList()
+        }
+        val sourceStreamOptions = (httpDefaults + video.ffmpegStreamArgs).joinToString(" ") { (key, value) ->
             "-$key \"$value\""
         }
         val sourceVideoOptions = video.ffmpegVideoArgs.joinToString(" ") { (key, value) ->
@@ -619,17 +740,20 @@ class AnimeDownloader(
         return FFmpegKitConfig.parseArguments(command)
     }
 
-    private suspend fun getDuration(ffprobeCommand: Array<String>): Float? {
-        return suspendCancellableCoroutine { continuation ->
-            val session = FFprobeKit.executeWithArgumentsAsync(ffprobeCommand) {
-                if (it.returnCode.isValueSuccess) {
-                    continuation.resume(it)
-                } else {
-                    continuation.resumeWithException(Exception(it.output))
+    private suspend fun probeDownloadDuration(file: String, headerOptions: String = ""): Float? {
+        val ffprobeCommand = FFmpegKitConfig.parseArguments(
+            "$headerOptions -v quiet -show_entries " +
+                "format=duration -of default=noprint_wrappers=1:nokey=1 \"$file\"",
+        )
+        return withTimeoutOrNull(30_000) {
+            suspendCancellableCoroutine { continuation ->
+                val session = FFprobeKit.executeWithArgumentsAsync(ffprobeCommand) {
+                    val duration = if (it.returnCode.isValueSuccess) it.output?.trim()?.toFloatOrNull() else null
+                    continuation.resume(duration)
                 }
+                continuation.invokeOnCancellation { session.cancel() }
             }
-            continuation.invokeOnCancellation { session.cancel() }
-        }.output.toFloatOrNull()
+        }
     }
 
     /**
@@ -746,6 +870,11 @@ class AnimeDownloader(
         download: AnimeDownload,
         tmpDir: UniFile,
     ): Boolean {
+        if (usesInternalDownloader(download)) {
+            val filename = DiskUtil.buildValidFilename(download.episode.name)
+            val file = tmpDir.findFile("$filename.mkv")
+            return file?.isFile == true && file.length() > 0L
+        }
         val downloadedVideo = tmpDir.listFiles().orEmpty().filterNot { it.extension == ".tmp" }
         return downloadedVideo.size == 1
     }
@@ -801,6 +930,7 @@ class AnimeDownloader(
 
     private fun removeFromQueue(download: AnimeDownload) {
         _queueState.update {
+            download.transfer.discard()
             store.remove(download)
             if (download.status == AnimeDownload.State.DOWNLOADING || download.status == AnimeDownload.State.QUEUE) {
                 download.status = AnimeDownload.State.NOT_DOWNLOADED
@@ -812,6 +942,7 @@ class AnimeDownloader(
     private inline fun removeFromQueueIf(predicate: (AnimeDownload) -> Boolean) {
         _queueState.update { queue ->
             val downloads = queue.filter { predicate(it) }
+            downloads.forEach { it.transfer.discard() }
             store.removeAll(downloads)
             downloads.forEach { download ->
                 if (download.status == AnimeDownload.State.DOWNLOADING ||
@@ -833,7 +964,7 @@ class AnimeDownloader(
         removeFromQueueIf { it.anime.id == anime.id }
     }
 
-    private fun internalClearQueue() {
+    private fun internalClearQueue(keep: Set<Long> = emptySet()) {
         _queueState.update {
             it.forEach { download ->
                 if (download.status == AnimeDownload.State.DOWNLOADING ||
@@ -842,6 +973,7 @@ class AnimeDownloader(
                     download.status = AnimeDownload.State.NOT_DOWNLOADED
                 }
             }
+            it.filterNot { download -> download.episode.id in keep }.forEach { download -> download.transfer.discard() }
             store.clear()
             emptyList()
         }
@@ -859,7 +991,7 @@ class AnimeDownloader(
         val wasRunning = isRunning
 
         pause()
-        internalClearQueue()
+        internalClearQueue(downloads.map { it.episode.id }.toSet())
         addAllToQueue(downloads)
 
         if (wasRunning) {
@@ -872,6 +1004,7 @@ class AnimeDownloader(
         const val WARNING_NOTIF_TIMEOUT_MS = 30_000L
         const val EPISODES_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 10
         private const val DOWNLOADS_QUEUED_WARNING_THRESHOLD = 20
+        private const val HOSTER_LIST_TIMEOUT_MS = 30_000L
     }
 }
 

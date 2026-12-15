@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.download.anime
 
+import android.text.format.Formatter
 import android.view.View
 import androidx.recyclerview.widget.ItemTouchHelper
 import eu.davidea.viewholders.FlexibleViewHolder
@@ -45,7 +46,7 @@ class AnimeDownloadHolder(private val view: View, val adapter: AnimeDownloadAdap
 
         // Update the progress bar and the number of downloaded pages
         val video = download.video
-        if (video == null) {
+        if (video == null && download.status != AnimeDownload.State.ERROR) {
             binding.downloadProgress.progress = 0
             binding.downloadProgress.max = 1
             binding.downloadProgressText.text = ""
@@ -63,7 +64,7 @@ class AnimeDownloadHolder(private val view: View, val adapter: AnimeDownloadAdap
         if (binding.downloadProgress.max == 1) {
             binding.downloadProgress.max = 100
         }
-        if (download.progress == 0) {
+        if (download.progress <= 0 && download.status != AnimeDownload.State.ERROR) {
             binding.downloadProgress.isIndeterminate = true
         } else {
             binding.downloadProgress.isIndeterminate = false
@@ -75,10 +76,23 @@ class AnimeDownloadHolder(private val view: View, val adapter: AnimeDownloadAdap
      * Updates the text field of the number of downloaded pages.
      */
     fun notifyDownloadedPages() {
-        binding.downloadProgressText.text = if (download.progress == 0) {
-            view.context.stringResource(MR.strings.update_check_notification_download_in_progress)
+        val context = view.context
+        val bytesWritten = download.bytesWritten
+        val progressText = when {
+            download.status == AnimeDownload.State.ERROR ->
+                context.stringResource(AYMR.strings.download_error)
+            download.progress <= 0 ->
+                context.stringResource(MR.strings.update_check_notification_download_in_progress)
+            else -> context.stringResource(AYMR.strings.episode_download_progress, download.progress)
+        }
+        binding.downloadProgressText.text = if (download.status == AnimeDownload.State.DOWNLOADING && bytesWritten > 0L) {
+            context.stringResource(
+                AYMR.strings.anime_download_progress_with_size,
+                progressText,
+                Formatter.formatShortFileSize(context, bytesWritten),
+            )
         } else {
-            view.context.stringResource(AYMR.strings.episode_download_progress, download.progress)
+            progressText
         }
     }
 

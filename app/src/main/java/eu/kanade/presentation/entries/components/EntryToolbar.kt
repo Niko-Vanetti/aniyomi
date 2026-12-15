@@ -4,6 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FlipToBack
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -123,8 +124,9 @@ fun EntryToolbar(
                         )
                     }
                     add(
-                        AppBar.OverflowAction(
+                        AppBar.Action(
                             title = stringResource(MR.strings.action_webview_refresh),
+                            icon = Icons.Outlined.Refresh,
                             onClick = onClickRefresh,
                         ),
                     )

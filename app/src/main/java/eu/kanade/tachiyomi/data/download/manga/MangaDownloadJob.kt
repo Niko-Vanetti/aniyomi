@@ -12,18 +12,17 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.download.monitorDownload
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.util.system.NetworkState
 import eu.kanade.tachiyomi.util.system.activeNetworkState
 import eu.kanade.tachiyomi.util.system.networkStateFlow
 import eu.kanade.tachiyomi.util.system.notificationBuilder
 import eu.kanade.tachiyomi.util.system.setForegroundSafely
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combineTransform
-import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.onStart
 import tachiyomi.domain.download.service.DownloadPreferences
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -54,49 +53,29 @@ class MangaDownloadJob(context: Context, workerParams: WorkerParameters) : Corou
     }
 
     override suspend fun doWork(): Result {
-        var networkCheck = checkNetworkState(
-            applicationContext.activeNetworkState(),
-            downloadPreferences.downloadOnlyOverWifi().get(),
-        )
-        var active = networkCheck && downloadManager.downloaderStart()
-
-        if (!active) {
-            return Result.failure()
-        }
-
+        // WorkManager can start the worker before extension discovery has completed.
+        downloadManager.awaitRestoration()
+        if (downloadManager.queueState.value.isEmpty()) return Result.success()
         setForegroundSafely()
-
-        coroutineScope {
-            combineTransform(
-                applicationContext.networkStateFlow(),
-                downloadPreferences.downloadOnlyOverWifi().changes(),
-                transform = { a, b -> emit(checkNetworkState(a, b)) },
-            )
-                .onEach { networkCheck = it }
-                .launchIn(this)
-        }
-
-        // Keep the worker running when needed
-        while (active) {
-            active = !isStopped && downloadManager.isRunning && networkCheck
-        }
-
+        val network = combine(
+            applicationContext.networkStateFlow().onStart { emit(applicationContext.activeNetworkState()) },
+            downloadPreferences.downloadOnlyOverWifi().changes(),
+            ::waitingReason,
+        )
+        monitorDownload(
+            network = network,
+            hasItems = { !isStopped && downloadManager.queueState.value.isNotEmpty() },
+            running = { downloadManager.isRunning },
+            start = { resume -> downloadManager.downloaderStart(resume) },
+            waitForNetwork = downloadManager::waitForNetwork,
+        )
         return Result.success()
     }
 
-    private fun checkNetworkState(state: NetworkState, requireWifi: Boolean): Boolean {
-        return if (state.isOnline) {
-            val noWifi = requireWifi && !state.isWifi
-            if (noWifi) {
-                downloadManager.downloaderStop(
-                    applicationContext.getString(R.string.download_notifier_text_only_wifi),
-                )
-            }
-            !noWifi
-        } else {
-            downloadManager.downloaderStop(applicationContext.getString(R.string.download_notifier_no_network))
-            false
-        }
+    private fun waitingReason(state: NetworkState, requireWifi: Boolean): String? = when {
+        !state.isOnline -> applicationContext.getString(R.string.download_notifier_no_network)
+        requireWifi && !state.isWifi -> applicationContext.getString(R.string.download_notifier_text_only_wifi)
+        else -> null
     }
 
     companion object {

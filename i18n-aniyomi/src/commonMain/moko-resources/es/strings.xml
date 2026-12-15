@@ -200,7 +200,7 @@
     <string name="theme_doom">Doom</string>
     <string name="theme_matrix">Matrix</string>
     <string name="pref_preserve_reading_position">Conservar la posición de lectura en los capítulos leídos</string>
-    <string name="pref_download_slots">Descargas máximas</string>
+    <string name="pref_download_slots">Descargas en simultáneo</string>
     <string name="local_source_badge">Local</string>
     <string name="anime_interval_expected_update">Se espera que haya nuevos episodios en alrededor de %1$s y se comprobará aproximadamente cada %2$s.</string>
     <string name="anime_interval_expected_update_null">Este anime ya está finalizado o no hay fecha de estreno prevista.</string>
@@ -280,6 +280,7 @@
     <string name="unofficial_extension_message_aniyomi">Esta extensión no es de la lista oficial de extensiones de Aniyomi.</string>
     <string name="unofficial_anime_extension_message">Esta extensión no pertenece a la lista oficial de extensiones de Aniyomi.</string>
     <string name="episode_download_progress">%1$d%%</string>
+    <string name="anime_download_progress_with_size">%1$s &#183; %2$s</string>
     <string name="pref_remove_exclude_categories_manga">Categorías excluidas de manga</string>
     <string name="pref_remove_exclude_categories_anime">Categorías excluidas de anime</string>
     <string name="pref_category_external_downloader">Administrador de descargas externo</string>
@@ -386,7 +387,7 @@
     <string name="resmush">resmush.it</string>
     <string name="bandwidth_data_saver_server">Servidor de Bandwidth Hero Proxy</string>
     <string name="data_saver_server_summary">Poner la URL del servidor de Bandwith Hero Proxy aquí</string>
-    <string name="download_slots_info">Solo se descargará simultáneamente desde las fuentes autoalojadas o sin contador</string>
+    <string name="download_slots_info">Elige cuántos episodios o capítulos se descargan a la vez, incluso de la misma fuente. El límite se aplica por separado a anime y manga.</string>
     <string name="unseen">Sin ver</string>
     <string name="label_manga_extension_repos">Repositorios de extensiones de manga</string>
     <string name="label_anime_extension_repos">Repositorios de extensiones de anime</string>
@@ -419,6 +420,10 @@
     <string name="also_set_chapter_settings_for_library">Aplicar también a todo el manga en mi biblioteca</string>
     <string name="dialog_with_checkbox_reset">Reiniciar todos los capítulos de este manga</string>
     <string name="download_insufficient_space">No se podía descargar debido al poco espacio de almacenamiento</string>
+    <string name="anime_download_duration_unknown">El servidor no indicó una duración que se pueda verificar.</string>
+    <string name="anime_download_incomplete">El video está incompleto o no se pudo verificar.</string>
+    <string name="anime_download_finalize_failed">No se pudo guardar la descarga verificada.</string>
+    <string name="anime_download_stalled">El servidor de video dejó de enviar datos.</string>
     <string name="download_queue_size_warning">Advertencia: Las descargas grandes pueden llevar a que las fuentes se vuelvan cada vez más lentas y en casos extremos que los servidores limiten o impidan el acceso a Aniyomi. Toca aquí para más información.</string>
     <string name="pref_invalidate_download_cache_summary">Forzar a la aplicación a volver a comprobar los capítulos descargados</string>
     <string name="label_player">Reproductor</string>
@@ -527,4 +532,5 @@
     <string name="pref_download_fillermarked_items">Permitir la descarga de episodios de relleno</string>
     <string name="show_episode_previews">Miniaturas de episodio</string>
     <string name="show_episode_summaries">Resúmenes de episodio</string>
+    <string name="entry_request_timeout">La fuente tardó demasiado en responder. Vuelve a deslizar para actualizar.</string>
 </resources>
