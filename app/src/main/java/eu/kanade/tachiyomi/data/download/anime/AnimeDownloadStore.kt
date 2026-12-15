@@ -29,7 +29,8 @@ class AnimeDownloadStore(
     /**
      * Preference file where active downloads are stored.
      */
-    private val preferences = context.getSharedPreferences("active_downloads", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences("active_anime_downloads", Context.MODE_PRIVATE)
+    private val legacy = context.getSharedPreferences("active_downloads", Context.MODE_PRIVATE)
 
     /**
      * Counter used to keep the queue order.
@@ -91,6 +92,18 @@ class AnimeDownloadStore(
      * Returns the list of downloads to restore. It should be called in a background thread.
      */
     fun restore(): List<AnimeDownload> {
+        // Older builds shared numeric keys between chapters and episodes. Migrate only our type.
+        val entries = legacy.all.mapNotNull { (key, raw) ->
+            val value = raw as? String ?: return@mapNotNull null
+            deserialize(value)?.let { key to value }
+        }
+        if (entries.isNotEmpty()) {
+            val editor = preferences.edit()
+            entries.forEach { (key, value) -> if (!preferences.contains(key)) editor.putString(key, value) }
+            if (editor.commit()) {
+                legacy.edit { entries.forEach { (key, _) -> remove(key) } }
+            }
+        }
         val objs = preferences.all
             .mapNotNull { it.value as? String }
             .mapNotNull { deserialize(it) }
@@ -99,18 +112,17 @@ class AnimeDownloadStore(
         val downloads = mutableListOf<AnimeDownload>()
         if (objs.isNotEmpty()) {
             val cachedAnime = mutableMapOf<Long, Anime?>()
-            for ((animeId, episodeId) in objs) {
+            for ((animeId, episodeId, _, alternate) in objs) {
                 val anime = cachedAnime.getOrPut(animeId) {
                     runBlocking { getAnime.await(animeId) }
                 } ?: continue
                 val source = sourceManager.get(anime.source) as? AnimeHttpSource ?: continue
                 val episode = runBlocking { getEpisode.await(episodeId) } ?: continue
-                downloads.add(AnimeDownload(source, anime, episode))
+                downloads.add(AnimeDownload(source, anime, episode, alternate))
             }
         }
 
-        // Clear the store, downloads will be added again immediately.
-        clear()
+        counter = maxOf(counter, (objs.lastOrNull()?.order ?: -1) + 1)
         return downloads
     }
 
@@ -120,7 +132,7 @@ class AnimeDownloadStore(
      * @param download the download to serialize.
      */
     private fun serialize(download: AnimeDownload): String {
-        val obj = AnimeDownloadObject(download.anime.id, download.episode.id!!, counter++)
+        val obj = AnimeDownloadObject(download.anime.id, download.episode.id!!, counter++, download.changeDownloader)
         return json.encodeToString(obj)
     }
 
@@ -146,4 +158,9 @@ class AnimeDownloadStore(
  * @param order the order of the download in the queue.
  */
 @Serializable
-private data class AnimeDownloadObject(val animeId: Long, val episodeId: Long, val order: Int)
+private data class AnimeDownloadObject(
+    val animeId: Long,
+    val episodeId: Long,
+    val order: Int,
+    val alternate: Boolean = false,
+)

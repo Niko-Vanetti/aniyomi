@@ -63,7 +63,9 @@ class AnimeDownloadManager(
         get() = downloader.queueState
 
     // For use by DownloadService only
-    fun downloaderStart() = downloader.start()
+    suspend fun awaitRestoration() = downloader.awaitRestoration()
+    fun downloaderStart(resume: Boolean = false) = downloader.start(resume)
+    fun waitForNetwork(reason: String) = downloader.waitForNetwork(reason)
     fun downloaderStop(reason: String? = null) = downloader.stop(reason)
 
     val isDownloaderRunning
@@ -453,7 +455,7 @@ class AnimeDownloadManager(
         .flatMapLatest { downloads ->
             downloads
                 .map { download ->
-                    download.progressFlow.drop(1).map { download }
+                    merge(download.progressFlow.drop(1), download.bytesWrittenFlow.drop(1)).map { download }
                 }
                 .merge()
         }
