@@ -4,6 +4,12 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
 class DownloadSlotsTest {
+    @Test
+    fun fiveEpisodesFromOneSourceCanStartTogether() {
+        val episodes = (1..6).map { "LatAnime" to it }
+        assertEquals(episodes.take(5), episodes.asSequence().selectDownloads(5) { false })
+    }
+
     private val queue = (1..6).asSequence()
 
     @Test
@@ -21,28 +27,5 @@ class DownloadSlotsTest {
     @Test
     fun increasingLimitFillsFreeSlots() {
         assertEquals(listOf(2, 1, 3), queue.selectDownloads(3) { it == 2 })
-    }
-
-    @Test
-    fun startsOneTransferPerSourceAndFillsWithOtherSources() {
-        // Items are (source, episode). Five slots, but one transfer per source.
-        val items = sequenceOf("a" to 1, "a" to 2, "a" to 3, "b" to 1, "c" to 1, "b" to 2)
-        val selected = items.selectDownloads(5, perGroup = 1, group = { it.first }) { false }
-        assertEquals(listOf("a" to 1, "b" to 1, "c" to 1), selected)
-    }
-
-    @Test
-    fun perSourceLimitKeepsRunningTransfers() {
-        val items = sequenceOf("a" to 1, "a" to 2, "a" to 3)
-        val running = setOf("a" to 1, "a" to 2)
-        val selected = items.selectDownloads(5, perGroup = 1, group = { it.first }) { it in running }
-        assertEquals(listOf("a" to 1, "a" to 2), selected)
-    }
-
-    @Test
-    fun perSourceLimitRespectsTotalLimit() {
-        val items = sequenceOf("a" to 1, "b" to 1, "c" to 1, "d" to 1)
-        val selected = items.selectDownloads(2, perGroup = 1, group = { it.first }) { false }
-        assertEquals(listOf("a" to 1, "b" to 1), selected)
     }
 }

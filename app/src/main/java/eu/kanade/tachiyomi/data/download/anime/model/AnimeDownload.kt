@@ -30,6 +30,9 @@ data class AnimeDownload(
     internal var autoRetries = 0
 
     @Transient
+    internal var noVideoFound = false
+
+    @Transient
     private val _statusFlow = MutableStateFlow(State.NOT_DOWNLOADED)
 
     @Transient

@@ -3,7 +3,7 @@ package tachiyomi.data.release
 import android.os.Build
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
-import eu.kanade.tachiyomi.network.awaitSuccess
+import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.parseAs
 import kotlinx.serialization.json.Json
 import tachiyomi.domain.release.interactor.GetApplicationRelease
@@ -19,10 +19,24 @@ class ReleaseServiceImpl(
         val release = with(json) {
             networkService.client
                 .newCall(GET("https://api.github.com/repos/${arguments.repository}/releases/latest"))
-                .awaitSuccess()
-                .parseAs<GithubRelease>()
+                .await().use { response ->
+                    if (response.code == 404 && arguments.patchCode != null) return null
+                    if (!response.isSuccessful) throw java.io.IOException("GitHub HTTP ${response.code}")
+                    response.parseAs<GithubRelease>()
+                }
         }
-        val downloadLink = getDownloadLink(release = release) ?: return null
+        val downloadLink = if (arguments.patchCode != null) {
+            val base = "https://github.com/${arguments.repository}/releases"
+            if (release.releaseLink != "$base/tag/${release.version}") return null
+            val names = listOf("app-${Build.SUPPORTED_ABIS.first()}-preview.apk", "app-universal-preview.apk")
+            names.firstNotNullOfOrNull { name ->
+                release.assets.firstOrNull {
+                    it.name == name && it.downloadLink == "$base/download/${release.version}/$name"
+                }?.downloadLink
+            }
+        } else {
+            getDownloadLink(release)
+        } ?: return null
 
         return Release(
             version = release.version,

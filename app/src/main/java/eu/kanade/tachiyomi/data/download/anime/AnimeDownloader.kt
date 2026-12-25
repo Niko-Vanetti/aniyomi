@@ -234,8 +234,7 @@ class AnimeDownloader(
                             .filter {
                                 it.status.value <= AnimeDownload.State.DOWNLOADING.value
                             } // Ignore completed downloads, leave them in the queue
-                            // One transfer per source: video hosts throttle parallel connections.
-                            .selectDownloads(limit, perGroup = MAX_DOWNLOADS_PER_SOURCE, group = { it.source.id }) {
+                            .selectDownloads(limit) {
                                 it.status == AnimeDownload.State.DOWNLOADING
                             }
                         emit(activeDownloads)
@@ -470,6 +469,7 @@ class AnimeDownloader(
         } ?: throw IOException("Timed out while loading video hosts")
 
     private suspend fun downloadFromAvailableServers(download: AnimeDownload, tmpDir: UniFile) {
+        download.noVideoFound = false
         val hosters = getHostersWithTimeout(download)
         val candidates = HosterLoader.getDownloadCandidates(download.source, hosters)
         val tried = mutableSetOf<Video>()
@@ -492,7 +492,9 @@ class AnimeDownloader(
             }
         }
         if (download.video != null) return getOrDownloadVideoFile(download, tmpDir)
-        throw lastFailure ?: IllegalStateException(context.stringResource(AYMR.strings.video_list_empty_error))
+        if (lastFailure != null) throw lastFailure
+        download.noVideoFound = true
+        throw IllegalStateException(context.stringResource(AYMR.strings.video_list_empty_error))
     }
 
     /**
@@ -1150,7 +1152,6 @@ class AnimeDownloader(
         const val EPISODES_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 10
         private const val DOWNLOADS_QUEUED_WARNING_THRESHOLD = 20
         private const val HOSTER_LIST_TIMEOUT_MS = 30_000L
-        private const val MAX_DOWNLOADS_PER_SOURCE = 1
         private const val MAX_AUTO_RETRIES = 2
         private const val AUTO_RETRY_DELAY_MS = 15_000L
     }

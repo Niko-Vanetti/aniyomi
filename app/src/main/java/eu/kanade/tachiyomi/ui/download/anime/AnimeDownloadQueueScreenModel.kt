@@ -197,6 +197,7 @@ class AnimeDownloadQueueScreenModel(
             AnimeDownload.State.ERROR -> {
                 cancelProgressJob(download)
                 onUpdateProgress(download)
+                onUpdateDownloadedPages(download)
             }
             else -> {
                 /* unused */

@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.updater
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.work.Constraints
@@ -11,6 +12,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import eu.kanade.tachiyomi.BuildConfig
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -111,6 +113,9 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
                 response.close()
                 throw Exception("Unsuccessful response")
             }
+            if (BuildConfig.BUILD_TYPE == "preview") {
+                verifyPatch(apkFile, title)
+            }
             notifier.cancel()
             notifier.promptInstall(apkFile.getUriCompat(context))
         } catch (e: Exception) {
@@ -122,6 +127,18 @@ class AppUpdateDownloadJob(private val context: Context, workerParams: WorkerPar
                 notifier.onDownloadError(url)
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyPatch(apk: File, tag: String) {
+        val pm = context.packageManager
+        // GET_SIGNATURES also supports Android 8, the minimum version of this build.
+        val candidate = checkNotNull(pm.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNATURES))
+        val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+        check(candidate.packageName == context.packageName)
+        check(candidate.versionCode > BuildConfig.VERSION_CODE && tag == "patch-${candidate.versionCode}")
+        val signers = checkNotNull(installed.signatures)
+        check(signers.isNotEmpty() && signers.contentEquals(candidate.signatures))
     }
 
     companion object {

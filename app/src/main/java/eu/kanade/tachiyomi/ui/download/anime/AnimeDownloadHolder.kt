@@ -79,6 +79,8 @@ class AnimeDownloadHolder(private val view: View, val adapter: AnimeDownloadAdap
         val context = view.context
         val bytesWritten = download.bytesWritten
         val progressText = when {
+            download.status == AnimeDownload.State.ERROR && download.noVideoFound ->
+                context.stringResource(AYMR.strings.video_list_empty_error)
             download.status == AnimeDownload.State.ERROR ->
                 context.stringResource(AYMR.strings.download_error)
             download.progress <= 0 ->
