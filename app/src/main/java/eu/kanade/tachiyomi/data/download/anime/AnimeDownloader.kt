@@ -230,7 +230,10 @@ class AnimeDownloader(
                             .filter {
                                 it.status.value <= AnimeDownload.State.DOWNLOADING.value
                             } // Ignore completed downloads, leave them in the queue
-                            .selectDownloads(limit) { it.status == AnimeDownload.State.DOWNLOADING }
+                            // One transfer per source: video hosts throttle parallel connections.
+                            .selectDownloads(limit, perGroup = MAX_DOWNLOADS_PER_SOURCE, group = { it.source.id }) {
+                                it.status == AnimeDownload.State.DOWNLOADING
+                            }
                         emit(activeDownloads)
 
                         if (activeDownloads.isEmpty()) break
@@ -1067,6 +1070,7 @@ class AnimeDownloader(
         const val EPISODES_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 10
         private const val DOWNLOADS_QUEUED_WARNING_THRESHOLD = 20
         private const val HOSTER_LIST_TIMEOUT_MS = 30_000L
+        private const val MAX_DOWNLOADS_PER_SOURCE = 1
     }
 }
 

@@ -593,7 +593,7 @@
     <string name="resmush">resmush.it</string>
     <string name="bandwidth_data_saver_server">Bandwidth Hero Proxy Server</string>
     <string name="data_saver_server_summary">Put Bandwidth Hero Proxy server url here</string>
-    <string name="download_slots_info">Choose how many episodes or chapters to download at once, even from the same source. The limit applies separately to anime and manga.</string>
+    <string name="download_slots_info">Choose how many episodes or chapters to download at once. Anime downloads one episode per source at a time, because video hosts block several parallel connections. The limit applies separately to anime and manga.</string>
     <string name="unseen">Unseen</string>
     <string name="label_manga_extension_repos">Manga extension repos</string>
     <string name="label_anime_extension_repos">Anime extension repos</string>
