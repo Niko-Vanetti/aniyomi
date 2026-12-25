@@ -573,16 +573,21 @@ class AnimeDownloader(
             if (torrentPreferences.torrServerEnable().get() && isTorrent(video)) {
                 prepareTorrent(download)
             }
-            val expectedDuration = probeDownloadDuration(video.videoUrl, headerOptions)
-            check(expectedDuration != null && expectedDuration.isFinite() && expectedDuration > 0f) {
-                context.stringResource(AYMR.strings.anime_download_duration_unknown)
-            }
+            // Busy hosts often fail the first probe. A missing duration only costs the percentage
+            // and the length check, so it must not fail the whole download.
+            val expectedDuration = probeExpectedDuration(video.videoUrl, headerOptions)
 
             val finalName = "$filename.mkv"
             val cached = tmpDir.findFile(finalName)
             if (cached != null) {
                 val cachedDuration = probeDownloadDuration(cached.uri.toFFmpegString(context))
-                if (hasCompleteAnimeDuration(expectedDuration, cachedDuration)) {
+                val usable = if (expectedDuration != null) {
+                    hasCompleteAnimeDuration(expectedDuration, cachedDuration)
+                } else {
+                    // Only verified files get the final name, so a readable one is complete.
+                    cachedDuration != null && cachedDuration.isFinite() && cachedDuration > 0f
+                }
+                if (usable) {
                     emit(cached)
                     return@flow
                 }
@@ -619,7 +624,12 @@ class AnimeDownloader(
                 ffmpegDownload(download, videoFile, headerOptions, expectedDuration, input)
                 // Keep the input until the verified episode is removed from the queue.
                 val actualDuration = probeDownloadDuration(videoFile.uri.toFFmpegString(context))
-                check(hasCompleteAnimeDuration(expectedDuration, actualDuration)) {
+                val complete = if (expectedDuration != null) {
+                    hasCompleteAnimeDuration(expectedDuration, actualDuration)
+                } else {
+                    actualDuration != null && actualDuration.isFinite() && actualDuration > 0f
+                }
+                check(complete) {
                     context.stringResource(AYMR.strings.anime_download_incomplete)
                 }
                 // An unreadable cache entry must not block retries. Keep it until the replacement is verified.
@@ -681,7 +691,7 @@ class AnimeDownloader(
         download: AnimeDownload,
         videoFile: UniFile,
         headerOptions: String,
-        expectedDuration: Float,
+        expectedDuration: Float?,
         localInput: Video?,
     ) = coroutineScope {
         val video = localInput ?: download.video!!
@@ -712,7 +722,9 @@ class AnimeDownloader(
             }
             if (localInput != null) return@StatisticsCallback
             if (size > previousSize) download.bytesWritten = size
-            download.progress = (s.time / 10.0 / expectedDuration).toInt().coerceIn(0, 99)
+            if (expectedDuration != null) {
+                download.progress = (s.time / 10.0 / expectedDuration).toInt().coerceIn(0, 99)
+            }
         }
 
         val watchdog = launch {
@@ -809,6 +821,17 @@ class AnimeDownloader(
             .joinToString(" ")
 
         return FFmpegKitConfig.parseArguments(command)
+    }
+
+    private suspend fun probeExpectedDuration(url: String, headerOptions: String): Float? {
+        repeat(2) { attempt ->
+            if (attempt > 0) delay(3_000)
+            probeDownloadDuration(url, headerOptions)
+                ?.takeIf { it.isFinite() && it > 0f }
+                ?.let { return it }
+        }
+        logcat(LogPriority.WARN) { "Unknown video duration, downloading without length check" }
+        return null
     }
 
     private suspend fun probeDownloadDuration(file: String, headerOptions: String = ""): Float? {
