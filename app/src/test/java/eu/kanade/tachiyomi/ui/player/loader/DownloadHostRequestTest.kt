@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.ui.player.loader
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -66,14 +68,14 @@ class DownloadHostRequestTest {
     fun waitingForAFreeSlotDoesNotCountAgainstTheTimeout() = runBlocking {
         val release = CountDownLatch(1)
         val busy = (1..12).map {
-            launch(kotlinx.coroutines.Dispatchers.IO) {
+            launch(Dispatchers.IO) {
                 downloadHostRequest(5_000) { release.await(5, TimeUnit.SECONDS) }
             }
         }
         try {
             // Let the 12 blocking requests take every slot, then queue one more behind them.
             Thread.sleep(200)
-            val queued = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+            val queued = async(Dispatchers.IO) {
                 downloadHostRequest(300) { "ok" }
             }
             Thread.sleep(600)
