@@ -284,7 +284,13 @@ class AnimeDownloader(
                 removeFromQueue(download)
             }
         } catch (e: Throwable) {
-            if (e is CancellationException) throw e
+            if (e is CancellationException) {
+                // The item was cancelled while it ran: drop its partial data once the transfer stopped.
+                if (queueState.value.none { it.episode.id == download.episode.id }) {
+                    download.transfer.discard()
+                }
+                throw e
+            }
             logcat(LogPriority.ERROR, e)
             notifier.onError(e.message)
             stop()
@@ -1044,8 +1050,14 @@ class AnimeDownloader(
         }
     }
 
+    /**
+     * Replaces the queue with [downloads], for example after the user reorders it.
+     *
+     * Running transfers keep going: pausing and restarting the downloader here would cancel every
+     * active download and start it again from zero. The downloader picks the new order up by itself.
+     */
     fun updateQueue(downloads: List<AnimeDownload>) {
-        if (queueState == downloads) return
+        if (queueState.value == downloads) return
 
         if (downloads.isEmpty()) {
             clearQueue()
@@ -1053,14 +1065,25 @@ class AnimeDownloader(
             return
         }
 
-        val wasRunning = isRunning
-
-        pause()
-        internalClearQueue(downloads.map { it.episode.id }.toSet())
-        addAllToQueue(downloads)
-
-        if (wasRunning) {
-            start()
+        val keep = downloads.map { it.episode.id }.toSet()
+        _queueState.update { current ->
+            current.filterNot { it.episode.id in keep }.forEach { removed ->
+                removed.transfer.discard()
+                if (removed.status == AnimeDownload.State.DOWNLOADING ||
+                    removed.status == AnimeDownload.State.QUEUE
+                ) {
+                    removed.status = AnimeDownload.State.NOT_DOWNLOADED
+                }
+            }
+            downloads.forEach { download ->
+                // Errored items get another try in their new place. Running ones keep their state.
+                if (download.status != AnimeDownload.State.DOWNLOADING) {
+                    download.status = AnimeDownload.State.QUEUE
+                }
+            }
+            store.clear()
+            store.addAll(downloads)
+            downloads
         }
     }
 

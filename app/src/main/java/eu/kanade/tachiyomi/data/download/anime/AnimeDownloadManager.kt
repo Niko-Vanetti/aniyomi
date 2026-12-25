@@ -315,19 +315,13 @@ class AnimeDownloadManager(
     }
 
     private fun removeFromDownloadQueue(episodes: List<Episode>) {
-        val wasRunning = downloader.isRunning
-        if (wasRunning) {
-            downloader.pause()
-        }
-
+        // Don't pause the downloader here. Pausing cancels every running transfer, so cancelling
+        // one episode restarted all the others from zero. The downloader stops the removed items
+        // and moves on to the next ones by itself.
         downloader.removeFromQueue(episodes)
 
-        if (wasRunning) {
-            if (queueState.value.isEmpty()) {
-                downloader.stop()
-            } else if (queueState.value.isNotEmpty()) {
-                downloader.start()
-            }
+        if (queueState.value.isEmpty() && downloader.isRunning) {
+            downloader.stop()
         }
     }
 
