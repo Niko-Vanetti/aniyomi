@@ -61,4 +61,27 @@ class DownloadHostRequestTest {
         }
         assertTrue(job.isCancelled)
     }
+
+    @Test
+    fun waitingForAFreeSlotDoesNotCountAgainstTheTimeout() = runBlocking {
+        val release = CountDownLatch(1)
+        val busy = (1..12).map {
+            launch(kotlinx.coroutines.Dispatchers.IO) {
+                downloadHostRequest(5_000) { release.await(5, TimeUnit.SECONDS) }
+            }
+        }
+        try {
+            // Let the 12 blocking requests take every slot, then queue one more behind them.
+            Thread.sleep(200)
+            val queued = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                downloadHostRequest(300) { "ok" }
+            }
+            Thread.sleep(600)
+            release.countDown()
+            assertEquals("ok", withTimeout(5_000) { queued.await() })
+        } finally {
+            release.countDown()
+            busy.forEach { it.cancelAndJoin() }
+        }
+    }
 }
