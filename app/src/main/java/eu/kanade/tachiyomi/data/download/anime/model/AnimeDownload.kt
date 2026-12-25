@@ -25,6 +25,10 @@ data class AnimeDownload(
     @Transient
     internal val transfer = ResumableVideo()
 
+    /** Automatic retries already used after an error. */
+    @Transient
+    internal var autoRetries = 0
+
     @Transient
     private val _statusFlow = MutableStateFlow(State.NOT_DOWNLOADED)
 

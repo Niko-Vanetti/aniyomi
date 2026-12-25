@@ -73,6 +73,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -120,6 +121,9 @@ class AnimeDownloader(
      * Job object for download queue management
      */
     private var downloaderJob: Job? = null
+
+    /** Failed downloads waiting for an automatic retry. */
+    private val pendingRetries = AtomicInteger(0)
 
     /**
      * Preference for user's choice of external downloader
@@ -246,7 +250,7 @@ class AnimeDownloader(
                         activeDownloadsErroredFlow.first()
                     }
 
-                    if (areAllAnimeDownloadsFinished()) stop()
+                    if (areAllAnimeDownloadsFinished() && pendingRetries.get() == 0) stop()
                 }.distinctUntilChanged()
 
             // Use supervisorScope to cancel child jobs when the downloader job is cancelled
@@ -282,6 +286,8 @@ class AnimeDownloader(
             // Remove successful download from queue
             if (download.status == AnimeDownload.State.DOWNLOADED) {
                 removeFromQueue(download)
+            } else if (download.status == AnimeDownload.State.ERROR) {
+                scheduleRetry(download)
             }
         } catch (e: Throwable) {
             if (e is CancellationException) {
@@ -294,6 +300,34 @@ class AnimeDownloader(
             logcat(LogPriority.ERROR, e)
             notifier.onError(e.message)
             stop()
+        }
+    }
+
+    /**
+     * Gives a failed episode another try later, at the end of the queue. Most failures come from
+     * a host that is busy or throttling for a moment, and a later try usually works.
+     */
+    private fun scheduleRetry(download: AnimeDownload) {
+        val attempt = download.autoRetries
+        if (attempt >= MAX_AUTO_RETRIES) return
+        download.autoRetries = attempt + 1
+        pendingRetries.incrementAndGet()
+        scope.launch {
+            try {
+                delay(AUTO_RETRY_DELAY_MS * (attempt + 1))
+                _queueState.update { queue ->
+                    val inQueue = queue.any { it === download }
+                    if (!inQueue || !isRunning || download.status != AnimeDownload.State.ERROR) {
+                        return@update queue
+                    }
+                    download.status = AnimeDownload.State.QUEUE
+                    (queue - download) + download
+                }
+            } finally {
+                pendingRetries.decrementAndGet()
+                // Nothing left to retry: let the downloader finish if everything else is done.
+                if (isRunning && pendingRetries.get() == 0 && areAllAnimeDownloadsFinished()) stop()
+            }
         }
     }
 
@@ -1117,6 +1151,8 @@ class AnimeDownloader(
         private const val DOWNLOADS_QUEUED_WARNING_THRESHOLD = 20
         private const val HOSTER_LIST_TIMEOUT_MS = 30_000L
         private const val MAX_DOWNLOADS_PER_SOURCE = 1
+        private const val MAX_AUTO_RETRIES = 2
+        private const val AUTO_RETRY_DELAY_MS = 15_000L
     }
 }
 
