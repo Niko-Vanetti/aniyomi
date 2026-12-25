@@ -7,6 +7,15 @@ plugins {
 android {
     namespace = "eu.davidea.flexibleadapter"
 
+    defaultConfig {
+        // The library logs its version and reads BuildConfig.DEBUG.
+        buildConfigField("String", "VERSION_NAME", "\"5.1.0\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
     lint {
         abortOnError = false
     }
