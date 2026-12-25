@@ -35,6 +35,8 @@ class AnimeDownloadProvider(
      * @param animeTitle the title of the anime to query.
      * @param source the source of the anime.
      */
+    // Android can create duplicate directories when several transfers start together.
+    @Synchronized
     internal fun getAnimeDir(animeTitle: String, source: AnimeSource): UniFile {
         try {
             return downloadsDir!!

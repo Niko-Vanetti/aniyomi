@@ -248,7 +248,7 @@ object AboutScreen : Screen() {
                 }
             }
             isPreviewBuildType -> {
-                "Preview r${BuildConfig.COMMIT_COUNT}".let {
+                BuildConfig.VERSION_NAME.let {
                     if (withBuildDate) {
                         "$it (${BuildConfig.COMMIT_SHA}, ${getFormattedBuildTime()})"
                     } else {

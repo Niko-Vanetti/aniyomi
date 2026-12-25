@@ -65,7 +65,9 @@ class MangaDownloadManager(
         get() = downloader.queueState
 
     // For use by DownloadService only
-    fun downloaderStart() = downloader.start()
+    suspend fun awaitRestoration() = downloader.awaitRestoration()
+    fun downloaderStart(resume: Boolean = false) = downloader.start(resume)
+    fun waitForNetwork(reason: String) = downloader.waitForNetwork(reason)
     fun downloaderStop(reason: String? = null) = downloader.stop(reason)
 
     val isDownloaderRunning

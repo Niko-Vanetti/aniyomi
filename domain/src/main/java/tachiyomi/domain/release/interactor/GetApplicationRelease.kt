@@ -19,20 +19,26 @@ class GetApplicationRelease(
     suspend fun await(arguments: Arguments): Result {
         val now = Instant.now()
 
-        // Limit checks to once every 3 days at most
+        val patch = arguments.patchCode
+        val intervalHours = if (patch != null) 12L else 72L
         if (!arguments.forceCheck &&
             now.isBefore(
-                Instant.ofEpochMilli(lastChecked.get()).plus(3, ChronoUnit.DAYS),
+                Instant.ofEpochMilli(lastChecked.get()).plus(intervalHours, ChronoUnit.HOURS),
             )
         ) {
             return Result.NoNewUpdate
         }
 
-        val release = service.latest(arguments) ?: return Result.NoNewUpdate
+        val release = service.latest(arguments)
 
         lastChecked.set(now.toEpochMilli())
 
-        // Check if latest version is different from current version
+        if (release == null) return Result.NoNewUpdate
+        if (patch != null) {
+            val code = PATCH_TAG.matchEntire(release.version)?.groupValues?.get(1)?.toIntOrNull()
+            return if (code != null && code > patch) Result.NewUpdate(release) else Result.NoNewUpdate
+        }
+
         val isNewVersion = isNewVersion(
             arguments.isPreview,
             arguments.commitCount,
@@ -75,12 +81,17 @@ class GetApplicationRelease(
         }
     }
 
+    private companion object {
+        val PATCH_TAG = Regex("patch-([1-9][0-9]*)")
+    }
+
     data class Arguments(
         val isPreview: Boolean,
         val commitCount: Int,
         val versionName: String,
         val repository: String,
         val forceCheck: Boolean = false,
+        val patchCode: Int? = null,
     )
 
     sealed interface Result {

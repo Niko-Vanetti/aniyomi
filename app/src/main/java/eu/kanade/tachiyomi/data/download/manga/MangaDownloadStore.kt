@@ -29,7 +29,8 @@ class MangaDownloadStore(
     /**
      * Preference file where active downloads are stored.
      */
-    private val preferences = context.getSharedPreferences("active_downloads", Context.MODE_PRIVATE)
+    private val preferences = context.getSharedPreferences("active_manga_downloads", Context.MODE_PRIVATE)
+    private val legacy = context.getSharedPreferences("active_downloads", Context.MODE_PRIVATE)
 
     /**
      * Counter used to keep the queue order.
@@ -91,6 +92,18 @@ class MangaDownloadStore(
      * Returns the list of downloads to restore. It should be called in a background thread.
      */
     fun restore(): List<MangaDownload> {
+        // Older builds shared numeric keys between chapters and episodes. Migrate only our type.
+        val entries = legacy.all.mapNotNull { (key, raw) ->
+            val value = raw as? String ?: return@mapNotNull null
+            deserialize(value)?.let { key to value }
+        }
+        if (entries.isNotEmpty()) {
+            val editor = preferences.edit()
+            entries.forEach { (key, value) -> if (!preferences.contains(key)) editor.putString(key, value) }
+            if (editor.commit()) {
+                legacy.edit { entries.forEach { (key, _) -> remove(key) } }
+            }
+        }
         val objs = preferences.all
             .mapNotNull { it.value as? String }
             .mapNotNull { deserialize(it) }
@@ -109,8 +122,7 @@ class MangaDownloadStore(
             }
         }
 
-        // Clear the store, downloads will be added again immediately.
-        clear()
+        counter = maxOf(counter, (objs.lastOrNull()?.order ?: -1) + 1)
         return downloads
     }
 

@@ -63,7 +63,9 @@ class AnimeDownloadManager(
         get() = downloader.queueState
 
     // For use by DownloadService only
-    fun downloaderStart() = downloader.start()
+    suspend fun awaitRestoration() = downloader.awaitRestoration()
+    fun downloaderStart(resume: Boolean = false) = downloader.start(resume)
+    fun waitForNetwork(reason: String) = downloader.waitForNetwork(reason)
     fun downloaderStop(reason: String? = null) = downloader.stop(reason)
 
     val isDownloaderRunning
@@ -313,19 +315,13 @@ class AnimeDownloadManager(
     }
 
     private fun removeFromDownloadQueue(episodes: List<Episode>) {
-        val wasRunning = downloader.isRunning
-        if (wasRunning) {
-            downloader.pause()
-        }
-
+        // Don't pause the downloader here. Pausing cancels every running transfer, so cancelling
+        // one episode restarted all the others from zero. The downloader stops the removed items
+        // and moves on to the next ones by itself.
         downloader.removeFromQueue(episodes)
 
-        if (wasRunning) {
-            if (queueState.value.isEmpty()) {
-                downloader.stop()
-            } else if (queueState.value.isNotEmpty()) {
-                downloader.start()
-            }
+        if (queueState.value.isEmpty() && downloader.isRunning) {
+            downloader.stop()
         }
     }
 
@@ -453,7 +449,7 @@ class AnimeDownloadManager(
         .flatMapLatest { downloads ->
             downloads
                 .map { download ->
-                    download.progressFlow.drop(1).map { download }
+                    merge(download.progressFlow.drop(1), download.bytesWrittenFlow.drop(1)).map { download }
                 }
                 .merge()
         }

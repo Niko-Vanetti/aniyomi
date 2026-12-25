@@ -31,6 +31,32 @@ class GetApplicationReleaseTest {
     }
 
     @Test
+    fun `personal patches use Android version code and reject unrelated or older tags`() = runTest {
+        every { preference.get() } returns 0
+        every { preference.set(any()) } answers { }
+        val args = GetApplicationRelease.Arguments(true, 999, "0.18.2.1-patch-133", "fork", patchCode = 133)
+        for (tag in listOf("patch-132", "patch-133", "v0.18.2.2", "r1234", "patch-134-beta", "patch-999999999999")) {
+            coEvery { releaseService.latest(args) } returns Release(tag, "", "link", "apk")
+            getApplicationRelease.await(args) shouldBe GetApplicationRelease.Result.NoNewUpdate
+        }
+        val patch = Release("patch-134", "Fix", "link", "apk")
+        coEvery { releaseService.latest(args) } returns patch
+        getApplicationRelease.await(args) shouldBe GetApplicationRelease.Result.NewUpdate(patch)
+    }
+
+    @Test
+    fun `personal patches allow manual checks during the twelve hour interval`() = runTest {
+        every { preference.get() } returns Instant.now().toEpochMilli()
+        every { preference.set(any()) } answers { }
+        val args = GetApplicationRelease.Arguments(true, 0, "", "fork", patchCode = 133)
+        coEvery { releaseService.latest(any()) } returns null
+        getApplicationRelease.await(args)
+        coVerify(exactly = 0) { releaseService.latest(any()) }
+        getApplicationRelease.await(args.copy(forceCheck = true))
+        coVerify(exactly = 1) { releaseService.latest(any()) }
+    }
+
+    @Test
     fun `When has update but is preview expect new update`() = runTest {
         every { preference.get() } returns 0
         every { preference.set(any()) }.answers { }

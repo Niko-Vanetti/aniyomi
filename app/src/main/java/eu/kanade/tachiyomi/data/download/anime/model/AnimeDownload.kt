@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.data.download.anime.model
 
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.data.download.anime.ResumableVideo
 import eu.kanade.tachiyomi.network.ProgressListener
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,16 @@ data class AnimeDownload(
     val changeDownloader: Boolean = false,
     var video: Video? = null,
 ) : ProgressListener {
+
+    @Transient
+    internal val transfer = ResumableVideo()
+
+    /** Automatic retries already used after an error. */
+    @Transient
+    internal var autoRetries = 0
+
+    @Transient
+    internal var noVideoFound = false
 
     @Transient
     private val _statusFlow = MutableStateFlow(State.NOT_DOWNLOADED)
@@ -41,6 +52,17 @@ data class AnimeDownload(
         get() = progressStateFlow.value
         set(value) {
             progressStateFlow.value = value
+        }
+
+    @Transient
+    private val bytesWrittenState = MutableStateFlow(0L)
+
+    @Transient
+    val bytesWrittenFlow = bytesWrittenState.asStateFlow()
+    var bytesWritten: Long
+        get() = bytesWrittenState.value
+        set(value) {
+            bytesWrittenState.value = value
         }
 
     /**

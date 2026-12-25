@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.download.manga
 
+import eu.kanade.tachiyomi.data.download.selectDownloads
 import android.content.Context
 import aniyomi.util.DataSaver
 import aniyomi.util.DataSaver.Companion.getImage
@@ -23,7 +24,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +42,9 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import mihon.core.archive.ZipWriter
 import nl.adaptivity.xmlutil.serialization.XML
@@ -49,7 +54,6 @@ import okio.buffer
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.storage.extension
 import tachiyomi.core.common.util.lang.launchIO
-import tachiyomi.core.common.util.lang.launchNow
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
@@ -66,6 +70,7 @@ import tachiyomi.i18n.aniyomi.AYMR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.io.IOException
 import java.util.Locale
 
 /**
@@ -128,12 +133,14 @@ class MangaDownloader(
     @Volatile
     var isPaused: Boolean = false
 
-    init {
-        launchNow {
-            val chapters = async { store.restore() }
-            addAllToQueue(chapters.await())
-        }
+    private val restoration = scope.async {
+        sourceManager.isInitialized.first { it }
+        val restored = store.restore()
+        restored.forEach { it.status = MangaDownload.State.QUEUE }
+        _queueState.update { current -> (current + restored).distinctBy { it.chapter.id } }
     }
+
+    suspend fun awaitRestoration() = restoration.await()
 
     /**
      * Starts the downloader. It doesn't do anything if it's already running or there isn't anything
@@ -141,12 +148,15 @@ class MangaDownloader(
      *
      * @return true if the downloader is started, false otherwise.
      */
-    fun start(): Boolean {
+    fun start(resume: Boolean = false): Boolean {
         if (isRunning || queueState.value.isEmpty()) {
             return false
         }
 
-        val pending = queueState.value.filter { it.status != MangaDownload.State.DOWNLOADED }
+        val pending = queueState.value.filter {
+            it.status != MangaDownload.State.DOWNLOADED && (!resume || it.status != MangaDownload.State.ERROR)
+        }
+        if (pending.isEmpty()) return false
         pending.forEach { if (it.status != MangaDownload.State.QUEUE) it.status = MangaDownload.State.QUEUE }
 
         isPaused = false
@@ -181,6 +191,11 @@ class MangaDownloader(
         MangaDownloadJob.stop(context)
     }
 
+    fun waitForNetwork(reason: String) {
+        pause()
+        notifier.onWaitingForNetwork(reason)
+    }
+
     /**
      * Pauses the downloader
      */
@@ -209,26 +224,26 @@ class MangaDownloader(
         if (isRunning) return
 
         downloaderJob = scope.launch {
-            val activeDownloadsFlow = queueState.transformLatest { queue ->
-                while (true) {
-                    val activeDownloads = queue.asSequence()
-                        .filter {
-                            it.status.value <= MangaDownload.State.DOWNLOADING.value
-                        } // Ignore completed downloads, leave them in the queue
-                        .groupBy { it.source }
-                        .toList().take(5) // Concurrently download from 5 different sources
-                        .map { (_, downloads) -> downloads.first() }
-                    emit(activeDownloads)
+            val slots = downloadPreferences.numberOfDownloads().changes()
+            val activeDownloadsFlow = combine(queueState, slots) { queue, limit -> queue to limit }
+                .transformLatest { (queue, limit) ->
+                    while (true) {
+                        val activeDownloads = queue.asSequence()
+                            .filter {
+                                it.status.value <= MangaDownload.State.DOWNLOADING.value
+                            } // Ignore completed downloads, leave them in the queue
+                            .selectDownloads(limit) { it.status == MangaDownload.State.DOWNLOADING }
+                        emit(activeDownloads)
 
-                    if (activeDownloads.isEmpty()) break
-                    // Suspend until a download enters the ERROR state
-                    val activeDownloadsErroredFlow =
-                        combine(activeDownloads.map(MangaDownload::statusFlow)) { states ->
-                            states.contains(MangaDownload.State.ERROR)
-                        }.filter { it }
-                    activeDownloadsErroredFlow.first()
-                }
-            }.distinctUntilChanged()
+                        if (activeDownloads.isEmpty()) break
+                        // Suspend until a download enters the ERROR state
+                        val activeDownloadsErroredFlow =
+                            combine(activeDownloads.map(MangaDownload::statusFlow)) { states ->
+                                states.contains(MangaDownload.State.ERROR)
+                            }.filter { it }
+                        activeDownloadsErroredFlow.first()
+                    }
+                }.distinctUntilChanged()
 
             // Use supervisorScope to cancel child jobs when the downloader job is cancelled
             supervisorScope {
@@ -346,14 +361,18 @@ class MangaDownloader(
             return
         }
 
-        val chapterDirname = provider.getChapterDirName(download.chapter.name, download.chapter.scanlator)
-        val tmpDir = mangaDir.createDirectory(chapterDirname + TMP_DIR_SUFFIX)!!
-
         try {
+            val chapterDirname = provider.getChapterDirName(download.chapter.name, download.chapter.scanlator)
+            val tmpDirName = chapterDirname + TMP_DIR_SUFFIX
+            val tmpDir = mangaDir.findFile(tmpDirName)
+                ?.takeIf { it.isDirectory }
+                ?: mangaDir.createDirectory(tmpDirName)
+                ?: throw IOException("Could not open chapter temporary directory")
+
             // If the page list already exists, start from the file
             val pageList = download.pages ?: run {
                 // Otherwise, pull page list from network and add them to download object
-                val pages = download.source.getPageList(download.chapter.toSChapter())
+                val pages = getPageListWithTimeout(download)
 
                 if (pages.isEmpty()) {
                     throw Exception(context.stringResource(MR.strings.page_list_empty_error))
@@ -393,8 +412,9 @@ class MangaDownloader(
                         if (page.imageUrl.isNullOrEmpty()) {
                             page.status = Page.State.LOAD_PAGE
                             try {
-                                page.imageUrl = download.source.getImageUrl(page)
+                                page.imageUrl = getImageUrlWithTimeout(download, page)
                             } catch (e: Throwable) {
+                                if (e is CancellationException) throw e
                                 page.status = Page.State.ERROR
                             }
                         }
@@ -425,7 +445,7 @@ class MangaDownloader(
             if (downloadPreferences.saveChaptersAsCBZ().get()) {
                 archiveChapter(mangaDir, chapterDirname, tmpDir)
             } else {
-                tmpDir.renameTo(chapterDirname)
+                if (!tmpDir.renameTo(chapterDirname)) throw IOException("Could not finalize chapter folder")
             }
             cache.addChapter(chapterDirname, mangaDir, download.manga)
 
@@ -440,6 +460,16 @@ class MangaDownloader(
             notifier.onError(error.message, download.chapter.name, download.manga.title, download.manga.id)
         }
     }
+
+    private suspend fun getPageListWithTimeout(download: MangaDownload) =
+        withTimeoutOrNull(PAGE_LIST_TIMEOUT_MS) {
+            download.source.getPageList(download.chapter.toSChapter())
+        } ?: throw IOException("Timed out while loading chapter pages")
+
+    private suspend fun getImageUrlWithTimeout(download: MangaDownload, page: Page) =
+        withTimeoutOrNull(IMAGE_URL_TIMEOUT_MS) {
+            download.source.getImageUrl(page)
+        } ?: throw IOException("Timed out while resolving chapter page")
 
     /**
      * Gets the image from the filesystem if it exists or downloads it otherwise.
@@ -518,27 +548,45 @@ class MangaDownloader(
         page.status = Page.State.DOWNLOAD_IMAGE
         page.progress = 0
         return flow {
-            val response = source.getImage(page, dataSaver)
-            val file = tmpDir.createFile("$filename.tmp")!!
-            try {
-                throttler.apply {
-                    bytesPerSecond(downloadPreferences.downloadSpeedLimit().get().toLong() * 1024)
+            var response: Response? = null
+            var temporaryFile: UniFile? = null
+            val downloadContext = currentCoroutineContext()
+            val downloadedFile = try {
+                val image = withTimeoutOrNull(IMAGE_RESPONSE_TIMEOUT_MS) {
+                    source.getImage(page, dataSaver).also { response = it }
+                } ?: throw IOException("Timed out while waiting for a chapter image")
+
+                val file = tmpDir.createFile("$filename.tmp")
+                    ?: throw IOException("Could not create a temporary file for the chapter image")
+                temporaryFile = file
+
+                throttler.bytesPerSecond(downloadPreferences.downloadSpeedLimit().get().toLong() * 1024)
+                val boundedSource = MangaImageSource(image.body.source(), downloadContext)
+                runInterruptible {
+                    throttler.source(boundedSource).buffer().use { input ->
+                        input.saveTo(file.openOutputStream())
+                    }
                 }
-                val throttledSource = throttler.source(response.body.source()).buffer()
-                throttledSource.saveTo(file.openOutputStream())
-                throttledSource.close()
-                val extension = getImageExtension(response, file)
-                file.renameTo("$filename.$extension")
-            } catch (e: Exception) {
-                response.close()
-                file.delete()
-                throw e
+
+                downloadContext.ensureActive()
+                val extension = getImageExtension(image, file)
+                if (!file.renameTo("$filename.$extension")) {
+                    throw IOException("Could not save the chapter image")
+                }
+                temporaryFile = null
+                file
+            } finally {
+                try {
+                    response?.close()
+                } finally {
+                    temporaryFile?.delete()
+                }
             }
-            emit(file)
+            emit(downloadedFile)
         }
             // Retry 3 times, waiting 2, 4 and 8 seconds between attempts.
-            .retryWhen { _, attempt ->
-                if (attempt < 3) {
+            .retryWhen { cause, attempt ->
+                if (cause !is CancellationException && attempt < 3) {
                     delay((2L shl attempt.toInt()) * 1000)
                     true
                 } else {
@@ -642,7 +690,7 @@ class MangaDownloader(
                 writer.write(file)
             }
         }
-        zip.renameTo("$dirname.cbz")
+        if (!zip.renameTo("$dirname.cbz")) throw IOException("Could not finalize chapter archive")
         tmpDir.delete()
     }
 
@@ -767,6 +815,9 @@ class MangaDownloader(
         const val WARNING_NOTIF_TIMEOUT_MS = 30_000L
         const val CHAPTERS_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 15
         private const val DOWNLOADS_QUEUED_WARNING_THRESHOLD = 30
+        private const val PAGE_LIST_TIMEOUT_MS = 30_000L
+        private const val IMAGE_URL_TIMEOUT_MS = 30_000L
+        private const val IMAGE_RESPONSE_TIMEOUT_MS = 30_000L
     }
 }
 

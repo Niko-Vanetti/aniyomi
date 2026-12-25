@@ -25,6 +25,7 @@ class AppUpdateChecker {
                     BuildConfig.VERSION_NAME,
                     GITHUB_REPO,
                     forceCheck,
+                    patchCode = if (isPreviewBuildType) BuildConfig.VERSION_CODE else null,
                 ),
             )
 
@@ -42,7 +43,7 @@ class AppUpdateChecker {
 
 val GITHUB_REPO: String by lazy {
     if (isPreviewBuildType) {
-        "aniyomiorg/aniyomi-preview"
+        "Niko-Vanetti/aniyomi"
     } else {
         "aniyomiorg/aniyomi"
     }
@@ -50,7 +51,7 @@ val GITHUB_REPO: String by lazy {
 
 val RELEASE_TAG: String by lazy {
     if (isPreviewBuildType) {
-        "r${BuildConfig.COMMIT_COUNT}"
+        "patch-${BuildConfig.VERSION_CODE}"
     } else {
         "v${BuildConfig.VERSION_NAME}"
     }

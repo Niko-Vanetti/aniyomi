@@ -76,6 +76,12 @@ object SettingsDownloadScreen : SearchableSettings {
             )
         }
         return listOf(
+            Preference.PreferenceItem.ListPreference(
+                preference = downloadPreferences.numberOfDownloads(),
+                entries = (1..5).associateWith { it.toString() }.toImmutableMap(),
+                title = stringResource(AYMR.strings.pref_download_slots),
+            ),
+            Preference.PreferenceItem.InfoPreference(stringResource(AYMR.strings.download_slots_info)),
             Preference.PreferenceItem.SwitchPreference(
                 preference = downloadPreferences.downloadOnlyOverWifi(),
                 title = stringResource(MR.strings.connected_to_wifi),
@@ -98,12 +104,6 @@ object SettingsDownloadScreen : SearchableSettings {
                 title = stringResource(MR.strings.split_tall_images),
                 subtitle = stringResource(MR.strings.split_tall_images_summary),
             ),
-            Preference.PreferenceItem.ListPreference(
-                preference = downloadPreferences.numberOfDownloads(),
-                entries = (1..5).associateWith { it.toString() }.toImmutableMap(),
-                title = stringResource(AYMR.strings.pref_download_slots),
-            ),
-            Preference.PreferenceItem.InfoPreference(stringResource(AYMR.strings.download_slots_info)),
             getDeleteChaptersGroup(
                 downloadPreferences = downloadPreferences,
                 animeCategories = allAnimeCategories.toImmutableList(),

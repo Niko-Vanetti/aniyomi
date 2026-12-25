@@ -11,10 +11,26 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
 
 class HosterLoader {
     companion object {
+        suspend fun getDownloadCandidates(source: AnimeSource, hosters: List<Hoster>): List<Video> =
+            withContext(Dispatchers.IO) {
+                hosters.map { hoster ->
+                    async {
+                        try {
+                            downloadHostRequest { EpisodeLoader.loadHosterVideos(source, hoster, force = true) }
+                        } catch (_: IOException) {
+                            null
+                        }
+                    }
+                }.awaitAll().filterIsInstance<HosterState.Ready>()
+                    .flatMap { it.videoList }
+                    .sortedByDescending { it.preferred }
+            }
+
         /**
          * Check for the best video from the current hosterState.
          *

@@ -35,6 +35,8 @@ class MangaDownloadProvider(
      * @param mangaTitle the title of the manga to query.
      * @param source the source of the manga.
      */
+    // Android can create duplicate directories when several transfers start together.
+    @Synchronized
     internal fun getMangaDir(mangaTitle: String, source: MangaSource): UniFile {
         try {
             return downloadsDir!!

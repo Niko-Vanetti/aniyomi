@@ -121,6 +121,24 @@ internal class MangaDownloadNotifier(private val context: Context) {
     /**
      * Show notification when download is paused.
      */
+    fun onWaitingForNetwork(reason: String) {
+        isDownloading = false
+        with(progressNotificationBuilder) {
+            setSmallIcon(R.drawable.ic_pause_24dp)
+            setContentTitle(context.stringResource(MR.strings.download_notifier_downloader_title))
+            setContentText(reason)
+            setProgress(0, 0, false)
+            setOngoing(true)
+            clearActions()
+            addAction(
+                R.drawable.ic_pause_24dp,
+                context.stringResource(MR.strings.action_pause),
+                NotificationReceiver.pauseDownloadsPendingBroadcast(context),
+            )
+            show(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
+        }
+    }
+
     fun onPaused() {
         with(progressNotificationBuilder) {
             setContentTitle(context.stringResource(AYMR.strings.download_paused))
