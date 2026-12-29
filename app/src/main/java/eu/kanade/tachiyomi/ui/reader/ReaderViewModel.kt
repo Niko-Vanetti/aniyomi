@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.data.database.models.manga.toDomainChapter
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadManager
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadProvider
 import eu.kanade.tachiyomi.data.download.manga.model.MangaDownload
+import eu.kanade.tachiyomi.data.mangayomi.MangayomiLink
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.saver.Location
@@ -600,6 +601,7 @@ class ReaderViewModel @JvmOverloads constructor(
 
         upsertHistory.await(MangaHistoryUpdate(chapterId, readAt, sessionReadDuration))
         chapterReadStartTime = null
+        Injekt.get<MangayomiLink>().requestSoon()
     }
 
     /**

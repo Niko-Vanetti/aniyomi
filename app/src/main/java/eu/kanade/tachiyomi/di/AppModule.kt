@@ -26,6 +26,10 @@ import eu.kanade.tachiyomi.data.download.anime.AnimeDownloadProvider
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadCache
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadManager
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadProvider
+import eu.kanade.tachiyomi.data.mangayomi.AnimeLibrary
+import eu.kanade.tachiyomi.data.mangayomi.MangaLibrary
+import eu.kanade.tachiyomi.data.mangayomi.MangayomiLink
+import eu.kanade.tachiyomi.data.mangayomi.SqlLinkStore
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.extension.anime.AnimeExtensionManager
@@ -232,6 +236,15 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { LocalEpisodeThumbnailManager(app, get()) }
 
         addSingletonFactory { StorageManager(app, get()) }
+
+        addSingletonFactory {
+            MangayomiLink(
+                context = app,
+                store = SqlLinkStore(app),
+                libraries = listOf(AnimeLibrary(get(), get()), MangaLibrary(get(), get())),
+                storageManager = get(),
+            )
+        }
 
         addSingletonFactory { ExternalIntents() }
 
