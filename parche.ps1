@@ -50,9 +50,15 @@ try {
     if ($LASTEXITCODE -or !($cert -match 'SHA-256 digest: 74f503db290f515d97faf13ab34b9e4f61fab6c67291cb03d82b90adee3e8fcb$')) {
         throw 'La firma difiere de la APK base. Se cancela la publicación.'
     }
+    # La app elige la APK de su procesador: sin esta, el teléfono baja la universal, tres veces más pesada.
+    $ligera = Join-Path $carpeta 'app-arm64-v8a-preview.apk'
+    $cert = & $firma.FullName verify --print-certs $ligera
+    if ($LASTEXITCODE -or !($cert -match 'SHA-256 digest: 74f503db290f515d97faf13ab34b9e4f61fab6c67291cb03d82b90adee3e8fcb$')) {
+        throw 'La firma de la APK arm64 difiere de la APK base. Se cancela la publicación.'
+    }
     Write-Host "$tag listo en $((Resolve-Path $apk).Path)"
     if ($Publicar) {
-        gh release create $tag $apk --repo $repo --target $commit --latest --title "Aniyomi $tag" --generate-notes
+        gh release create $tag $apk $ligera --repo $repo --target $commit --latest --title "Aniyomi $tag" --generate-notes
         if ($LASTEXITCODE) { throw 'Revisa que el commit exista en tu fork y que GitHub CLI tenga acceso.' }
     }
 } finally {

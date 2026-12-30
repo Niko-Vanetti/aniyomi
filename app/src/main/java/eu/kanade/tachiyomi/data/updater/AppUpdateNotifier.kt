@@ -148,8 +148,9 @@ internal class AppUpdateNotifier(private val context: Context) {
      * Call when apk download throws a error
      *
      * @param url web location of apk to download.
+     * @param title release tag, which a retry needs to verify the apk.
      */
-    fun onDownloadError(url: String) {
+    fun onDownloadError(url: String, title: String) {
         with(notificationBuilder) {
             setContentText(context.stringResource(MR.strings.update_check_notification_download_error))
             setSmallIcon(R.drawable.ic_warning_white_24dp)
@@ -160,7 +161,7 @@ internal class AppUpdateNotifier(private val context: Context) {
             addAction(
                 R.drawable.ic_refresh_24dp,
                 context.stringResource(MR.strings.action_retry),
-                NotificationReceiver.downloadAppUpdatePendingBroadcast(context, url),
+                NotificationReceiver.downloadAppUpdatePendingBroadcast(context, url, title),
             )
             addAction(
                 R.drawable.ic_close_24dp,
